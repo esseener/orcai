@@ -150,19 +150,32 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn generate_token() -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let pid = std::process::id() as u128;
-    let stack_var: u8 = 0;
-    let addr = (&stack_var as *const u8) as usize as u128;
-    let mix1 = nanos
-        .wrapping_mul(6364136223846793005)
-        .wrapping_add(pid << 32);
-    let mix2 = addr.wrapping_mul(1442695040888963407) ^ (nanos >> 17);
-    format!("{mix1:016x}{mix2:016x}")
+#[cfg(windows)]
+fn generate_token() -> Result<String, String> {
+    use windows::Win32::Security::Cryptography::{
+        BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+    };
+    let mut bytes = [0u8; 32];
+    // SAFETY: BCryptGenRandom writes only within the provided buffer.
+    let status = unsafe { BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+    if status.0 < 0 {
+        return Err(format!("无法生成控制台访问令牌: 0x{:08x}", status.0));
+    }
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+#[cfg(not(windows))]
+fn generate_token() -> Result<String, String> {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let state = RandomState::new();
+    let mut token = String::with_capacity(64);
+    for index in 0..2u64 {
+        let mut hasher = state.build_hasher();
+        hasher.write_u64(index);
+        token.push_str(&format!("{:016x}", hasher.finish()));
+    }
+    Ok(token)
 }
 
 fn find_browser_exe() -> Option<String> {
@@ -844,7 +857,7 @@ pub fn run_ui_server(port: u16, open_window: bool) -> Result<(), String> {
         .local_addr()
         .map(|addr| addr.port())
         .map_err(|e| e.to_string())?;
-    let token = generate_token();
+    let token = generate_token()?;
     let url = format!("http://127.0.0.1:{actual_port}/#token={token}");
 
     println!("Orzic for fusion 控制台已启动：{url}");
