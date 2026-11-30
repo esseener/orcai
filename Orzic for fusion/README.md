@@ -61,6 +61,21 @@ bun .\tools\patch-omp-advisor-zh.mjs --restore --bundle $bundle
 
 ![Orzic 的恢复 OMP 汉化面板，显示三组补丁规则计数和保留原文提示](screenshots/fusion-omp-zh-920.png)
 
+## OMP 设置备份与换机恢复
+
+在 Orzic 的 OMP 详情打开「备份与换机恢复」，点击「备份或更新」。默认文件是 `%USERPROFILE%\.omp\agent\settings.omp-backup.json`。每次点击都会读取当时已经保存的设置，可反复更新同一文件。也可填入私有同步目录下以 `.omp-backup.json` 结尾的完整路径，由现有同步软件传输。
+
+换机后安装 OMP 和新版 Orzic，执行 `install-omp`，再用「从备份恢复」选择备份路径。恢复会合并同名设置、角色、模型和主题，保留目标机已有的服务商认证和连接地址。已有配置的原始副本保存在目标机 `orzic-backup` 中。重开 OMP 后生效。若使用本机模型代理，在新机装好并启动代理。凭据重新登录或配置，MCP 按新机路径重新登记。
+
+可从终端更新同一文件，便于接入现有定时任务。省略路径时使用默认文件。
+
+```powershell
+.\orzic-fusion.exe omp-backup 'D:\PrivateSync\settings.omp-backup.json'
+.\orzic-fusion.exe omp-restore 'D:\PrivateSync\settings.omp-backup.json'
+```
+
+迁移文件包含支持的全局 OMP 设置、模型服务商和所选自定义主题。项目级 `.omp/config.yml` 随项目迁移。其他自定义扩展、MCP 命令、凭据、会话和本机补丁在各自的安装或登录流程处理。OMP 汉化可用控制台恢复，白框和中文标题按兼容版本应用。
+
 ## 会话内存与交接
 
 支持会话资源的 Agent 在详情页提供「会话资源」，OMP 中默认折叠。

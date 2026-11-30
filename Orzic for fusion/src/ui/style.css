@@ -331,6 +331,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .muted { font-size: 13px; color: var(--muted); line-height: 1.55; }
 .hint { margin-top: 10px; font-size: 12.5px; line-height: 1.55; color: var(--muted); }
 #omp-zh-msg { margin-top: 0; align-self: center; min-width: 0; overflow-wrap: anywhere; }
+#omp-backup-panel .field-inline { width: 100%; min-width: 0; margin-top: 10px; }
+#omp-backup-msg { overflow-wrap: anywhere; }
+#omp-backup-msg:empty { display: none; }
 .zh-bad { color: var(--danger); }
 #omp-zh-gaps { margin-top: 12px; overflow-wrap: anywhere; }
 #omp-zh-gaps summary { cursor: pointer; }

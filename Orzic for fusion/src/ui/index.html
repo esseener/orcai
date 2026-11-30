@@ -106,6 +106,19 @@
           </div>
 
           <div class="secondary-sections">
+            <details class="disclosure" id="omp-backup-panel">
+              <summary>备份与换机恢复</summary>
+              <p class="muted">备份已保存的角色、常用设置、模型定义和主题。换机后在目标机重新登录，并登记扩展和 MCP。</p>
+              <label class="field-inline" for="omp-backup-path">
+                备份文件路径
+                <input id="omp-backup-path" type="text" spellcheck="false" autocomplete="off">
+              </label>
+              <div class="form-row">
+                <button id="btn-omp-backup" class="btn primary small" disabled>备份或更新</button>
+                <button id="btn-omp-restore" class="btn ghost small" disabled>从备份恢复</button>
+              </div>
+              <p class="hint" id="omp-backup-msg" role="status"></p>
+            </details>
             <details class="disclosure">
               <summary>MCP 注册</summary>
               <div id="omp-mcp"></div>

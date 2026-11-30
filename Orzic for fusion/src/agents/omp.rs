@@ -20,6 +20,10 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// read-modify-write cycles from interleaving.
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
+pub(crate) fn lock_config_writes() -> Result<std::sync::MutexGuard<'static, ()>, String> {
+    WRITE_LOCK.lock().map_err(|_| "OMP 写入锁不可用".to_string())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelInfo {
@@ -548,9 +552,7 @@ pub fn read_status() -> Value {
 ///    "flags": {"planEnabled": true, ...},
 ///    "defaultThinkingLevel": "xhigh" }`
 pub fn save(patch: &Map<String, Value>) -> Result<Value, String> {
-    let _guard = WRITE_LOCK
-        .lock()
-        .map_err(|_| "OMP 写入锁不可用".to_string())?;
+    let _guard = lock_config_writes()?;
     let mut cfg = config_snapshot_verified()?;
     let mut changed = false;
 

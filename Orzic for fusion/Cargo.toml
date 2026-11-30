@@ -8,6 +8,7 @@ license = "MIT"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+serde_yaml = "0.9.34"
 # Pinned to the locally cached version; serde_json only requires ^2.2.
 indexmap = "=2.11.4"
 

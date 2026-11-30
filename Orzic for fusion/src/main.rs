@@ -9,6 +9,7 @@ mod handoff;
 mod launcher;
 mod mcp;
 mod memory;
+mod omp_backup;
 mod omp_zh;
 mod roles;
 mod route;
@@ -66,6 +67,8 @@ fn print_help() {
                                     --event refresh|plan-written|rework|reset
   orzic-fusion.exe install-omp    安装并登记 OMP 扩展（每轮路由 + 规划门禁）
   orzic-fusion.exe uninstall-omp  移除 OMP 扩展登记
+  orzic-fusion.exe omp-backup    创建或更新 OMP 迁移备份 [绝对路径.omp-backup.json]
+  orzic-fusion.exe omp-restore   合并恢复 OMP 迁移备份 [绝对路径.omp-backup.json]
   orzic-fusion.exe opencode-auth  登录 Fusion 专用 OpenCode 配置（可选 provider 参数）
   orzic-fusion.exe accept         手动验收：收集 diff，用 review 角色模型判定
                                     --cwd <工作区目录>
@@ -161,6 +164,18 @@ fn main() {
 
     match args[0].as_str() {
         "-h" | "--help" | "help" => print_help(),
+        "omp-backup" | "omp-restore" => {
+            let result = if args.len() > 2 {
+                Err("请只提供一个以 .omp-backup.json 结尾的绝对路径。".into())
+            } else {
+                let path = args.get(1).map(String::as_str);
+                if args[0] == "omp-backup" { omp_backup::export(path) } else { omp_backup::restore(path) }
+            };
+            match result {
+                Ok(value) => print_json(&value, false),
+                Err(error) => { eprintln!("{error}"); process::exit(1); }
+            }
+        }
         "opencode-auth" => {
             let provider = args.get(1).map(String::as_str);
             if args.len() > 2 || provider.is_some_and(|value| value.starts_with('-')) {

@@ -2287,6 +2287,58 @@ $('btn-omp-zh').addEventListener('click', async () => {
   }
 });
 
+const ompBackupPanel = $('omp-backup-panel');
+const ompBackupPath = $('omp-backup-path');
+const ompBackupMessage = $('omp-backup-msg');
+const ompBackupButtons = [$('btn-omp-backup'), $('btn-omp-restore')];
+
+function setOmpBackupBusy(busy) {
+  ompBackupPath.disabled = busy;
+  ompBackupButtons.forEach((button) => { button.disabled = busy; });
+}
+
+ompBackupPanel.addEventListener('toggle', async () => {
+  if (!ompBackupPanel.open || ompBackupPath.value || ompBackupPath.disabled) return;
+  setOmpBackupBusy(true);
+  try {
+    const result = await api('/api/omp/backup');
+    ompBackupPath.value = result.path;
+    ompBackupMessage.textContent = '';
+  } catch (error) {
+    ompBackupMessage.textContent = error.message;
+  } finally {
+    setOmpBackupBusy(false);
+  }
+});
+
+async function runOmpBackup(restore) {
+  if (restore && draft && JSON.stringify(draft) !== baseline) {
+    ompBackupMessage.textContent = '请先保存或还原当前表单，再恢复备份。';
+    return;
+  }
+  if (restore && !window.confirm('将备份中的设置合并到当前 OMP 配置，并在本机保留回退副本。请先关闭正在使用此配置档的 OMP 会话。继续恢复？')) return;
+  setOmpBackupBusy(true);
+  ompBackupMessage.textContent = restore ? '正在恢复…' : '正在读取当前设置…';
+  try {
+    const result = await api(restore ? '/api/omp/restore' : '/api/omp/backup', { path: ompBackupPath.value.trim() });
+    const count = `${result.settings} 项设置、${result.providers} 个模型服务商、${result.themes} 个主题`;
+    if (restore) {
+      ompBackupMessage.textContent = result.changed ? `已恢复 ${count}。回退副本：${result.rollbackPath}` : '当前设置已与备份一致。';
+      if (result.changed) await loadState(true);
+    } else {
+      ompBackupPath.value = result.path;
+      ompBackupMessage.textContent = `已备份 ${count}。再次使用此路径可更新备份。`;
+    }
+  } catch (error) {
+    ompBackupMessage.textContent = error.message;
+  } finally {
+    setOmpBackupBusy(false);
+  }
+}
+
+ompBackupButtons[0].addEventListener('click', () => runOmpBackup(false));
+ompBackupButtons[1].addEventListener('click', () => runOmpBackup(true));
+
 function applyExtras(state) {
   if (state.acceptance) {
     app.acceptance = { ...(app.acceptance || {}), ...state.acceptance };

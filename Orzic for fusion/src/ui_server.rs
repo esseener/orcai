@@ -485,6 +485,9 @@ fn dispatch_api(
             let force = query.contains("force=1");
             Some(Ok(omp::console_status(query.contains("fast=1"), force)))
         }
+        ("GET", "/api/omp/backup") => Some(crate::omp_backup::location()),
+        ("POST", "/api/omp/backup") => Some(crate::omp_backup::export(body.get("path").and_then(Value::as_str))),
+        ("POST", "/api/omp/restore") => Some(crate::omp_backup::restore(body.get("path").and_then(Value::as_str))),
         ("GET", "/api/omp/advisor-zh") => {
             life.touch();
             Some(Ok(crate::omp_zh::status()))
