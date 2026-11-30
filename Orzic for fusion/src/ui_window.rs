@@ -15,25 +15,104 @@ use webview2_com::{
     CoTaskMemPWSTR, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler,
 };
-use windows::core::{w, PCWSTR};
+use windows::core::{w, Interface, PCWSTR};
 use windows::Win32::Foundation::{E_POINTER, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{GetStockObject, BLACK_BRUSH};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, EndPaint, FillRect, GetMonitorInfoW, GetStockObject, InvalidateRect,
+    MonitorFromRect, MonitorFromWindow, UpdateWindow, HBRUSH, HDC, HMONITOR, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, BLACK_BRUSH,
+};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
-    GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    GetDpiForSystem, GetDpiForWindow, SetProcessDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::UiLifecycle;
 
+pub(super) const DEFAULT_WINDOW_CLASS: PCWSTR = w!("OrzicFusionWindow");
 const APP_ICON_RESOURCE: usize = 1;
 const ICON_BIG: usize = 1;
 const WM_APP_DRAG: u32 = WM_APP + 1;
 const WM_APP_MAXIMIZE: u32 = WM_APP + 2;
-const MIN_WIDTH: i32 = 720;
-const MIN_HEIGHT: i32 = 560;
+// The first window is sized in DIP so 100% and 150% displays get the same
+// reading width; the work-area cap keeps the frame on screen on small panels.
+pub(super) const TARGET_WIDTH_DIP: i32 = 920;
+pub(super) const TARGET_HEIGHT_DIP: i32 = 640;
+const MIN_WIDTH_DIP: i32 = 720;
+const MIN_HEIGHT_DIP: i32 = 560;
+const WORK_AREA_MAX_PERCENT: i32 = 90;
 const RESIZE_EDGE: i32 = 6;
+
+fn dip_to_px(dip: i32, dpi: u32) -> i32 {
+    let dpi = dpi.max(96) as i64;
+    ((dip as i64 * dpi + 48) / 96) as i32
+}
+
+fn work_area() -> (i32, i32, i32, i32) {
+    let mut work = RECT::default();
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some(&mut work as *mut RECT as *mut _),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    }
+    .is_ok();
+    if ok && work.right > work.left && work.bottom > work.top {
+        (work.left, work.top, work.right - work.left, work.bottom - work.top)
+    } else {
+        let screen = unsafe {
+            (
+                GetSystemMetrics(SM_CXSCREEN),
+                GetSystemMetrics(SM_CYSCREEN),
+            )
+        };
+        (0, 0, screen.0, screen.1)
+    }
+}
+
+fn monitor_work_area(monitor: HMONITOR) -> (i32, i32, i32, i32) {
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GetMonitorInfoW(monitor, &mut info).as_bool() } {
+        let work = info.rcWork;
+        (work.left, work.top, work.right - work.left, work.bottom - work.top)
+    } else {
+        work_area()
+    }
+}
+
+fn capped_size(width: i32, height: i32, dpi: u32, work_w: i32, work_h: i32) -> (i32, i32) {
+    let max_w = (work_w * WORK_AREA_MAX_PERCENT / 100).max(320);
+    let max_h = (work_h * WORK_AREA_MAX_PERCENT / 100).max(240);
+    let min_w = dip_to_px(MIN_WIDTH_DIP, dpi).min(max_w);
+    let min_h = dip_to_px(MIN_HEIGHT_DIP, dpi).min(max_h);
+    (width.clamp(min_w, max_w), height.clamp(min_h, max_h))
+}
+
+/// First visible frame: target size in DIP, capped to the work area and
+/// centred there. Windows' default centring uses the full screen, which
+/// pushes a tall window under the taskbar.
+fn initial_bounds() -> (i32, i32, i32, i32) {
+    let dpi = unsafe { GetDpiForSystem() };
+    let (work_x, work_y, work_w, work_h) = work_area();
+    let (width, height) = capped_size(
+        dip_to_px(TARGET_WIDTH_DIP, dpi),
+        dip_to_px(TARGET_HEIGHT_DIP, dpi),
+        dpi,
+        work_w,
+        work_h,
+    );
+    let x = work_x + (work_w - width).max(0) / 2;
+    let y = work_y + (work_h - height).max(0) / 2;
+    (x, y, width, height)
+}
 
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static MAXIMIZED: AtomicBool = AtomicBool::new(false);
@@ -71,6 +150,20 @@ fn apply_icon(hwnd: HWND) {
 fn resize_edge(hwnd: HWND) -> i32 {
     let dpi = unsafe { GetDpiForWindow(hwnd) } as i32;
     (RESIZE_EDGE * dpi / 96).max(1)
+}
+
+/// Paint the whole client area black. The 6px resize gutter lives here; if the
+/// host never fills it, the desktop compositor shows its themed window frame
+/// (pale grey when the window is inactive) until something forces a repaint.
+fn fill_client(hwnd: HWND, hdc: HDC) {
+    let mut rect = RECT::default();
+    if unsafe { GetClientRect(hwnd, &mut rect) }.is_err() {
+        return;
+    }
+    let brush = unsafe { GetStockObject(BLACK_BRUSH) };
+    unsafe {
+        FillRect(hdc, &rect, HBRUSH(brush.0));
+    }
 }
 
 fn resize_webview(hwnd: HWND) {
@@ -115,20 +208,10 @@ fn toggle_maximize(hwnd: HWND) {
             if GetWindowRect(hwnd, &mut current).is_ok() {
                 *RESTORE_RECT.lock().unwrap() = Some(current);
             }
-            let mut work = RECT::default();
-            let _ = SystemParametersInfoW(
-                SPI_GETWORKAREA,
-                0,
-                Some(&mut work as *mut RECT as *mut _),
-                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-            );
+            let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let (x, y, width, height) = monitor_work_area(monitor);
             let _ = SetWindowPos(
-                hwnd,
-                None,
-                work.left,
-                work.top,
-                work.right - work.left,
-                work.bottom - work.top,
+                hwnd, None, x, y, width, height,
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
         }
@@ -163,9 +246,27 @@ pub fn window_action(action: &str) -> Result<(), String> {
 
 extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
-        // Keep the whole window client-drawn while WS_THICKFRAME enables the
-        // system's interactive resize handling for our non-client hit tests.
+        // Keep the whole window client-drawn while WS_THICKFRAME enables resizing.
         WM_NCCALCSIZE => LRESULT(0),
+        // Everything is drawn by the page and the host brush. Letting the
+        // default handler repaint the frame is what leaves a pale ring around
+        // the resize gutter whenever the window becomes inactive (and until
+        // the window is minimized and restored, which forces a full redraw).
+        WM_NCPAINT => LRESULT(0),
+        WM_NCACTIVATE => LRESULT(1),
+        WM_ERASEBKGND => {
+            fill_client(hwnd, HDC(wparam.0 as *mut _));
+            LRESULT(1)
+        }
+        WM_PAINT => {
+            let mut paint = PAINTSTRUCT::default();
+            let hdc = unsafe { BeginPaint(hwnd, &mut paint) };
+            fill_client(hwnd, hdc);
+            unsafe {
+                let _ = EndPaint(hwnd, &paint);
+            }
+            LRESULT(0)
+        }
         WM_NCHITTEST => {
             if MAXIMIZED.load(Ordering::SeqCst) {
                 return LRESULT(HTCLIENT as isize);
@@ -207,9 +308,44 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         WM_GETMINMAXINFO => {
             unsafe {
                 let info = &mut *(lparam.0 as *mut MINMAXINFO);
-                info.ptMinTrackSize.x = MIN_WIDTH;
-                info.ptMinTrackSize.y = MIN_HEIGHT;
+                let dpi = GetDpiForWindow(hwnd);
+                let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                let (_, _, work_w, work_h) = monitor_work_area(monitor);
+                let (min_w, min_h) = capped_size(
+                    dip_to_px(MIN_WIDTH_DIP, dpi),
+                    dip_to_px(MIN_HEIGHT_DIP, dpi),
+                    dpi,
+                    work_w,
+                    work_h,
+                );
+                info.ptMinTrackSize.x = min_w;
+                info.ptMinTrackSize.y = min_h;
             }
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            unsafe {
+                let suggested = &*(lparam.0 as *const RECT);
+                let monitor = MonitorFromRect(suggested, MONITOR_DEFAULTTONEAREST);
+                let (x, y, work_w, work_h) = monitor_work_area(monitor);
+                let (left, top, width, height) = if MAXIMIZED.load(Ordering::SeqCst) {
+                    (x, y, work_w, work_h)
+                } else {
+                    let width = (suggested.right - suggested.left).min(work_w);
+                    let height = (suggested.bottom - suggested.top).min(work_h);
+                    (
+                        suggested.left.clamp(x, x + work_w - width),
+                        suggested.top.clamp(y, y + work_h - height),
+                        width,
+                        height,
+                    )
+                };
+                let _ = SetWindowPos(
+                    hwnd, None, left, top, width, height,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            resize_webview(hwnd);
             LRESULT(0)
         }
         WM_APP_DRAG => {
@@ -298,14 +434,14 @@ fn create_controller(
 /// Run the native console window until the user closes it or the server asks
 /// to exit. Returns an error when WebView2 is unavailable so the caller can
 /// fall back to an Edge app window.
-pub fn run(url: &str, life: Arc<UiLifecycle>) -> Result<(), String> {
+pub fn run(url: &str, life: Arc<UiLifecycle>, default_window: bool) -> Result<(), String> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
 
     let instance = unsafe { GetModuleHandleW(None) }.map_err(|e| format!("GetModuleHandle: {e}"))?;
-    let class = w!("OrzicFusionWindow");
+    let class = if default_window { DEFAULT_WINDOW_CLASS } else { w!("OrzicFusionPortWindow") };
     let wc = WNDCLASSW {
         lpfnWndProc: Some(window_proc),
         hInstance: HINSTANCE(instance.0),
@@ -317,12 +453,7 @@ pub fn run(url: &str, life: Arc<UiLifecycle>) -> Result<(), String> {
     };
     unsafe { RegisterClassW(&wc) };
 
-    let width = 945;
-    let height = 1015;
-    let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
-    let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
-    let x = ((screen_w - width) / 2).max(0);
-    let y = ((screen_h - height) / 2).max(0);
+    let (x, y, width, height) = initial_bounds();
 
     let hwnd = unsafe {
         CreateWindowExW(
@@ -342,6 +473,8 @@ pub fn run(url: &str, life: Arc<UiLifecycle>) -> Result<(), String> {
     }
     .map_err(|e| format!("创建窗口失败：{e}"))?;
     WINDOW.store(hwnd.0 as isize, Ordering::SeqCst);
+    // Apply the same dark DWM frame used by the Edge fallback to our native host.
+    super::win_icon::paint_frame(hwnd.0 as isize);
 
     apply_icon(hwnd);
 
@@ -350,6 +483,16 @@ pub fn run(url: &str, life: Arc<UiLifecycle>) -> Result<(), String> {
     let webview = unsafe { controller.CoreWebView2() }.map_err(|e| format!("WebView2 不可用：{e}"))?;
     unsafe {
         let _ = controller.SetIsVisible(true);
+        // The controller paints its own surface before the page does; the
+        // default is opaque white and shows as a flash on first display.
+        if let Ok(controller2) = controller.cast::<ICoreWebView2Controller2>() {
+            let _ = controller2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
+                A: 255,
+                R: 0,
+                G: 0,
+                B: 0,
+            });
+        }
         if let Ok(settings) = webview.Settings() {
             let _ = settings.SetAreDefaultContextMenusEnabled(false);
             let _ = settings.SetAreDevToolsEnabled(false);
@@ -373,7 +516,12 @@ pub fn run(url: &str, life: Arc<UiLifecycle>) -> Result<(), String> {
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
         let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(hwnd));
+        // Paint the resize gutter before the first composited frame, and set
+        // the DWM frame colours again now that the window is on screen.
+        let _ = InvalidateRect(Some(hwnd), None, true);
+        let _ = UpdateWindow(hwnd);
     }
+    super::win_icon::paint_frame(hwnd.0 as isize);
     // ShowWindow does not always raise WM_SIZE for a popup that already has
     // its final size; re-assert the bounds once the window is visible.
     resize_webview(hwnd);

@@ -91,8 +91,50 @@ pub fn find_executable() -> String {
     }
 }
 
+/// Bun installs `omp.exe` as a small launcher that re-executes `bun.exe` with the
+/// bundled CLI. That grandchild is the process that allocates a console, so a
+/// no-window flag on the launcher alone cannot cover it. Background calls run
+/// the bundled CLI directly, which keeps the whole tree under one flag.
+pub(crate) fn bun_cli(exe: &str) -> Option<(PathBuf, PathBuf)> {
+    let path = PathBuf::from(exe);
+    let expected = if cfg!(windows) { "omp.exe" } else { "omp" };
+    if !path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case(expected))
+    {
+        return None;
+    }
+    let dir = path.parent()?;
+    let bun = dir.join(if cfg!(windows) { "bun.exe" } else { "bun" });
+    if !bun.is_file() {
+        return None;
+    }
+    let cli = dir
+        .join("..")
+        .join("install")
+        .join("global")
+        .join("node_modules")
+        .join("@oh-my-pi")
+        .join("pi-coding-agent")
+        .join("dist")
+        .join("cli.js");
+    if !cli.is_file() {
+        return None;
+    }
+    Some((bun, cli))
+}
+
 fn command() -> Command {
-    let mut cmd = Command::new(find_executable());
+    let exe = find_executable();
+    let mut cmd = match bun_cli(&exe) {
+        Some((bun, cli)) => {
+            let mut cmd = Command::new(bun);
+            cmd.arg(cli);
+            cmd
+        }
+        None => Command::new(exe),
+    };
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -600,6 +642,22 @@ pub fn resolve_mode(mode: &str) -> Value {
         ),
         "smol" => ("smol", find("smol")),
         "slow" => ("slow", find("slow")),
+        "autosave" => {
+            let configured = |name: &str| {
+                find(name).filter(|view| {
+                    view["raw"]
+                        .as_str()
+                        .map(|raw| !raw.trim().is_empty())
+                        .unwrap_or(false)
+                })
+            };
+            (
+                "autosave",
+                configured("autosave")
+                    .or_else(|| configured("smol"))
+                    .or_else(|| configured("default")),
+            )
+        }
         other => {
             return json!({ "error": format!("未知模式：{other}"), "mode": other });
         }
@@ -626,6 +684,40 @@ pub fn resolve_mode(mode: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bun_launcher_resolves_the_bundled_cli() {
+        let root = std::env::temp_dir().join(format!("orzic-bun-{}", std::process::id()));
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let bun = bin.join(if cfg!(windows) { "bun.exe" } else { "bun" });
+        std::fs::write(&bun, b"").unwrap();
+        let cli = root
+            .join("install")
+            .join("global")
+            .join("node_modules")
+            .join("@oh-my-pi")
+            .join("pi-coding-agent")
+            .join("dist")
+            .join("cli.js");
+        std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+        std::fs::write(&cli, b"").unwrap();
+        let launcher = bin.join(if cfg!(windows) { "omp.exe" } else { "omp" });
+        std::fs::write(&launcher, b"").unwrap();
+
+        let (found_bun, found_cli) = bun_cli(launcher.to_str().unwrap()).unwrap();
+        assert_eq!(found_bun, bun);
+        assert!(found_cli.ends_with(cli.strip_prefix(&root).unwrap()));
+
+        // A different executable name is never reinterpreted as the Bun launcher.
+        let native = bin.join("omp-native.exe");
+        assert!(bun_cli(native.to_str().unwrap()).is_none());
+
+        // Without the bundled CLI the launcher is spawned as-is.
+        std::fs::remove_file(&cli).unwrap();
+        assert!(bun_cli(launcher.to_str().unwrap()).is_none());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn parses_thinking_arrays_and_effort_objects() {

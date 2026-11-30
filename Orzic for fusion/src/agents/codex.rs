@@ -1176,7 +1176,6 @@ fn run_exec(
     let cwd_text = cwd.display().to_string();
     let mut args: Vec<String> = vec![
         "exec".into(),
-        "--ignore-user-config".into(),
         "--ignore-rules".into(),
         "--json".into(),
         "--skip-git-repo-check".into(),
@@ -1190,6 +1189,13 @@ fn run_exec(
         format!("model_reasoning_effort={effort}"),
         "-c".into(),
         "web_search=disabled".into(),
+        // Keep the user's provider definitions (magpie and other gateways are
+        // declared in `~/.codex/config.toml`); drop only tools and networking so
+        // planning and review still run without MCP servers, plugins or search.
+        "-c".into(),
+        "mcp_servers={}".into(),
+        "-c".into(),
+        "plugins={}".into(),
     ];
     if let Some(schema) = output_schema {
         args.push("--output-schema".into());
@@ -1500,7 +1506,7 @@ pub fn status(cwd: &str, force_models: bool) -> Value {
         "review": review,
         "connector": connector,
         "cwd": key,
-        "isolation": "规划/验收：codex exec --ignore-user-config（不加载 MCP/插件/联网）",
+        "isolation": "规划/验收：codex exec --ignore-rules（清空 MCP 与插件、关闭联网，保留用户 provider 配置）",
     })
 }
 

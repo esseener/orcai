@@ -109,7 +109,11 @@ fn wire_agents(root: &Path) -> Result<bool, String> {
 
 pub fn read(cwd: &str) -> Result<Value, String> {
     let root = workspace(cwd)?;
-    let path = handoff_path(&root);
+    with_read_lock(&root, || read_locked(&root))
+}
+
+fn read_locked(root: &Path) -> Result<Value, String> {
+    let path = handoff_path(root);
     let exists = path.is_file();
     let content = if exists {
         fs::read(&path)
@@ -124,10 +128,58 @@ pub fn read(cwd: &str) -> Result<Value, String> {
         "absolutePath": display_path(&path),
         "content": text,
         "hash": hash_bytes(text.as_bytes()),
-        "updatedAt": updated_at_ms(&root),
-        "agentsWired": agents_wired(&root),
+        "updatedAt": updated_at_ms(root),
+        "agentsWired": agents_wired(root),
         "bytes": text.len(),
     }))
+}
+
+/// Serializes snapshot writes across processes (console MCP server, the
+/// extension's CLI calls, two panels saving at once). The lock lives in the
+/// OS temp dir, keyed by the canonical workspace, so it never adds an
+/// untracked file to the repository and a crashed writer's leftover file is
+/// inert: the OS drops the advisory lock with the process.
+fn lock_path(root: &Path) -> PathBuf {
+    let key = hash_bytes(root.to_string_lossy().as_bytes());
+    std::env::temp_dir().join(format!("orzic-handoff-{key}.lock"))
+}
+
+/// Runs `f` while holding a shared snapshot lock, so a reader never lands in
+/// the gap where the Windows atomic-replace has removed the old file and not
+/// yet renamed the new one.
+fn with_read_lock<T>(root: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let path = lock_path(root);
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(|e| format!("无法打开接续快照锁 {}: {e}", path.display()))?;
+    file.lock_shared()
+        .map_err(|e| format!("等待接续快照读锁失败: {e}"))?;
+    let out = f();
+    let _ = file.unlock();
+    out
+}
+
+/// Runs `f` while holding the workspace's exclusive snapshot write lock.
+/// Blocking: a second writer waits for the first to finish instead of racing
+/// the read-check-write window.
+fn with_write_lock<T>(root: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let path = lock_path(root);
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(|e| format!("无法打开接续快照写锁 {}: {e}", path.display()))?;
+    file.lock()
+        .map_err(|e| format!("等待接续快照写锁失败: {e}"))?;
+    let out = f();
+    let _ = file.unlock();
+    out
 }
 
 pub fn save(cwd: &str, content: &str, expected_hash: Option<&str>) -> Result<Value, String> {
@@ -142,8 +194,15 @@ pub fn save(cwd: &str, content: &str, expected_hash: Option<&str>) -> Result<Val
             MAX_BYTES / 1024
         ));
     }
-    let path = handoff_path(&root);
-    let before = current_bytes(&root);
+    // The hash check and the write must share one critical section, otherwise
+    // two writers that read the same hash both pass and the second silently
+    // overwrites the first.
+    with_write_lock(&root, || save_locked(&root, content, expected_hash))
+}
+
+fn save_locked(root: &Path, content: &str, expected_hash: Option<&str>) -> Result<Value, String> {
+    let path = handoff_path(root);
+    let before = current_bytes(root);
     let before_hash = hash_bytes(&before);
     if let Some(expected) = expected_hash.map(str::trim).filter(|h| !h.is_empty()) {
         if expected != before_hash {
@@ -154,7 +213,7 @@ pub fn save(cwd: &str, content: &str, expected_hash: Option<&str>) -> Result<Val
     }
     let text = format!("{content}\n");
     config::write_text_atomic(&path, &text, None)?;
-    let wired = wire_agents(&root)?;
+    let wired = wire_agents(root)?;
     Ok(json!({
         "ok": true,
         "path": HANDOFF_REL,
@@ -230,6 +289,115 @@ mod tests {
         assert!(fs::read_to_string(dir.join(".omp/handoff.md"))
             .unwrap()
             .contains("第二版"));
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn concurrent_saves_with_same_hash_let_one_win() {
+        let dir = temp_workspace();
+        let root = cwd(&dir);
+        let first = save(&root, "第一版", None).unwrap();
+        let stale = first["hash"].as_str().unwrap().to_string();
+        let mut handles = Vec::new();
+        for i in 0..8 {
+            let root = root.clone();
+            let stale = stale.clone();
+            handles.push(std::thread::spawn(move || {
+                let body = format!("并发 {i}");
+                let result = save(&root, &body, Some(&stale));
+                (body, result)
+            }));
+        }
+        let mut winners = Vec::new();
+        let mut losers = 0;
+        for handle in handles {
+            let (body, result) = handle.join().unwrap();
+            match result {
+                Ok(value) => winners.push((body, value)),
+                Err(err) => {
+                    assert!(err.contains("已被其他会话修改"), "{err}");
+                    losers += 1;
+                }
+            }
+        }
+        assert_eq!(winners.len(), 1, "only one writer may win the same hash");
+        assert_eq!(losers, 7);
+        let text = fs::read_to_string(dir.join(".omp/handoff.md")).unwrap();
+        assert_eq!(text.trim_end(), winners[0].0);
+        let read_back = read(&root).unwrap();
+        assert_eq!(read_back["hash"], winners[0].1["hash"]);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn concurrent_first_writes_leave_one_intact_snapshot() {
+        let dir = temp_workspace();
+        let root = cwd(&dir);
+        let handles: Vec<_> = (0..6)
+            .map(|i| {
+                let root = root.clone();
+                std::thread::spawn(move || {
+                    let body = format!("首写 {i}");
+                    assert!(save(&root, &body, None).is_ok());
+                    body
+                })
+            })
+            .collect();
+        let bodies: Vec<String> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let text = fs::read_to_string(dir.join(".omp/handoff.md")).unwrap();
+        let got = text.trim_end();
+        assert!(
+            bodies.iter().any(|body| body == got),
+            "snapshot must be exactly one writer's text, got: {got}"
+        );
+        let agents = fs::read_to_string(dir.join("AGENTS.md")).unwrap();
+        assert_eq!(agents.matches(IMPORT_LINE).count(), 1);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn reads_never_observe_a_half_written_snapshot() {
+        let dir = temp_workspace();
+        let root = cwd(&dir);
+        save(&root, "起步", None).unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut writers = Vec::new();
+        for i in 0..3 {
+            let root = root.clone();
+            writers.push(std::thread::spawn(move || {
+                for n in 0..40 {
+                    let body = format!("写手 {i} 第 {n} 版");
+                    save(&root, &body, None).unwrap();
+                }
+            }));
+        }
+        let reader = {
+            let root = root.clone();
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                let mut seen = 0usize;
+                while !stop.load(Ordering::Relaxed) {
+                    let value = read(&root).unwrap();
+                    assert!(
+                        value["exists"].as_bool().unwrap(),
+                        "snapshot vanished while a write was in flight"
+                    );
+                    let text = value["content"].as_str().unwrap();
+                    assert!(
+                        text.starts_with("写手") || text.starts_with("起步"),
+                        "torn read: {text:?}"
+                    );
+                    assert_eq!(value["bytes"].as_u64().unwrap() as usize, text.len());
+                    seen += 1;
+                }
+                seen
+            })
+        };
+        for writer in writers {
+            writer.join().unwrap();
+        }
+        stop.store(true, Ordering::Relaxed);
+        assert!(reader.join().unwrap() > 0);
         fs::remove_dir_all(&dir).ok();
     }
 

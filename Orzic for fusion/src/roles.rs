@@ -17,6 +17,11 @@ pub const ROLE_DEFS: &[(&str, &str, &str)] = &[
     ("smol", "轻量 Smol", "快速 / 低成本任务"),
     ("slow", "深思 Slow", "需要深入分析的任务"),
     ("review", "审查 Review", "独立验收 / 评审"),
+    (
+        "autosave",
+        "自动保存 Autosave",
+        "空闲时写接续快照的模型；留空时回退轻量角色，再回退执行角色",
+    ),
 ];
 
 pub fn is_thinking_level(value: &str) -> bool {

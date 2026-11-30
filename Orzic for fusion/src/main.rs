@@ -5,12 +5,16 @@ mod agents;
 mod config;
 mod connectors;
 mod handoff;
+#[cfg(windows)]
+mod launcher;
 mod mcp;
 mod memory;
+mod omp_zh;
 mod roles;
 mod route;
 mod state;
 mod ui_server;
+mod zed;
 
 use serde_json::json;
 use std::env;
@@ -40,6 +44,14 @@ fn attach_parent_console_if_cli() {
 #[cfg(not(windows))]
 fn attach_parent_console_if_cli() {}
 
+fn print_json(value: &serde_json::Value, compact: bool) {
+    if compact {
+        println!("{}", serde_json::to_string(value).unwrap_or_default());
+    } else {
+        println!("{}", serde_json::to_string_pretty(value).unwrap_or_default());
+    }
+}
+
 fn print_help() {
     println!(
         r#"orzic-fusion v{} — 角色模型控制台 + MCP 服务（首个适配器：OMP）
@@ -54,12 +66,26 @@ fn print_help() {
                                     --event refresh|plan-written|rework|reset
   orzic-fusion.exe install-omp    安装并登记 OMP 扩展（每轮路由 + 规划门禁）
   orzic-fusion.exe uninstall-omp  移除 OMP 扩展登记
+  orzic-fusion.exe opencode-auth  登录 Fusion 专用 OpenCode 配置（可选 provider 参数）
   orzic-fusion.exe accept         手动验收：收集 diff，用 review 角色模型判定
                                     --cwd <工作区目录>
                                     --auto 仅在已开启自动验收的工作区运行
                                     --json 输出紧凑 JSON（供扩展调用）
+  orzic-fusion.exe zed-sync       把 OMP 角色映射成 Zed agent profile（默认只查看）
+                                    --preview 输出将要写入的 settings 差异
+                                    --apply   写入 Zed settings.json（先备份，保留注释）
+  orzic-fusion.exe zed-set        写一个 Zed 设置项（保留注释）
+                                    --path lsp.rust-analyzer.binary.path --value <路径|JSON>
+  orzic-fusion.exe lead           负责人根据执行反馈决定下一步：
+                                    --cwd <工作区目录> --json；stdin 输入 {{"request":"...","report":"...","role":"plan|slow"}}
+  orzic-fusion.exe handoff-read   读取项目接续快照（.omp/handoff.md）
+                                    --cwd <工作区目录> --json 紧凑输出（供扩展调用）
+  orzic-fusion.exe handoff-save   保存项目接续快照
+                                    --cwd <工作区目录> --json；stdin 输入 {{"content":"…","expectedHash":"…"}}
+  orzic-fusion.exe resolve        解析某个模式实际使用的角色与选择器
+                                    --mode plan|execute|review|smol|slow|autosave --json
   orzic-fusion.exe connect        注册本 EXE 到目标平台：
-                                    --target omp,opencode,codex,claude-desktop,cursor,windsurf,antigravity,gemini-cli | all
+                                    --target omp,opencode,codex,claude-desktop,cursor,windsurf,antigravity,gemini-cli,zed | all
                                     --custom <mcpServers JSON 路径> --label <名称>
                                     --off     断开而不是连接
   orzic-fusion.exe --help         显示本帮助"#,
@@ -82,6 +108,13 @@ fn resolve_target_ids(spec: &str) -> Vec<String> {
 }
 
 fn main() {
+    #[cfg(windows)]
+    if let Ok(executable) = env::current_exe() {
+        // A shell can pass a bare `omp` in argv[0] even when it loads omp.exe.
+        if executable.file_name().is_some_and(|name| name.eq_ignore_ascii_case("omp.exe")) {
+            launcher::run(&executable);
+        }
+    }
     let args: Vec<String> = env::args().skip(1).collect();
 
     if args.is_empty() {
@@ -128,6 +161,17 @@ fn main() {
 
     match args[0].as_str() {
         "-h" | "--help" | "help" => print_help(),
+        "opencode-auth" => {
+            let provider = args.get(1).map(String::as_str);
+            if args.len() > 2 || provider.is_some_and(|value| value.starts_with('-')) {
+                eprintln!("用法：orzic-fusion.exe opencode-auth [provider]");
+                process::exit(1);
+            }
+            if let Err(error) = agents::opencode::login(provider) {
+                eprintln!("{error}");
+                process::exit(1);
+            }
+        }
         "status" => {
             let out = json!({
                 "omp": agents::omp::read_status(),
@@ -212,6 +256,38 @@ fn main() {
                 process::exit(1);
             }
         },
+        "lead" => {
+            let mut cwd = env::current_dir()
+                .map(|path| path.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let mut index = 1;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--cwd" if index + 1 < args.len() => {
+                        cwd = args[index + 1].clone();
+                        index += 1;
+                    }
+                    "--json" => {}
+                    other => {
+                        eprintln!("负责人参数无效：{other}");
+                        process::exit(1);
+                    }
+                }
+                index += 1;
+            }
+            let mut input = String::new();
+            if let Err(err) = std::io::stdin().read_to_string(&mut input) {
+                eprintln!("读取执行报告失败：{err}");
+                process::exit(1);
+            }
+            match acceptance::lead(&cwd, &input) {
+                Ok(value) => println!("{}", value),
+                Err(err) => {
+                    eprintln!("负责人决策失败：{err}");
+                    process::exit(1);
+                }
+            }
+        }
         "accept" => {
             let mut cwd = env::current_dir()
                 .map(|path| path.to_string_lossy().to_string())
@@ -249,6 +325,107 @@ fn main() {
                     process::exit(1);
                 }
             }
+        }
+        "handoff-read" => {
+            let mut cwd = env::current_dir()
+                .map(|path| path.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let mut compact = false;
+            let mut index = 1;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--cwd" if index + 1 < args.len() => {
+                        cwd = args[index + 1].clone();
+                        index += 1;
+                    }
+                    "--json" => compact = true,
+                    other => {
+                        eprintln!("handoff-read 参数无效：{other}");
+                        process::exit(1);
+                    }
+                }
+                index += 1;
+            }
+            match handoff::read(&cwd) {
+                Ok(value) => print_json(&value, compact),
+                Err(err) => {
+                    eprintln!("读取接续快照失败：{err}");
+                    process::exit(1);
+                }
+            }
+        }
+        "handoff-save" => {
+            let mut cwd = env::current_dir()
+                .map(|path| path.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let mut compact = false;
+            let mut index = 1;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--cwd" if index + 1 < args.len() => {
+                        cwd = args[index + 1].clone();
+                        index += 1;
+                    }
+                    "--json" => compact = true,
+                    other => {
+                        eprintln!("handoff-save 参数无效：{other}");
+                        process::exit(1);
+                    }
+                }
+                index += 1;
+            }
+            let mut input = String::new();
+            if let Err(err) = std::io::stdin().read_to_string(&mut input) {
+                eprintln!("读取保存参数失败：{err}");
+                process::exit(1);
+            }
+            let payload: serde_json::Value = match serde_json::from_str(&input) {
+                Ok(value) => value,
+                Err(err) => {
+                    eprintln!("handoff-save 需要 JSON {{\"content\":…,\"expectedHash\":…}}：{err}");
+                    process::exit(1);
+                }
+            };
+            let Some(content) = payload.get("content").and_then(|v| v.as_str()) else {
+                eprintln!("缺少 content");
+                process::exit(1);
+            };
+            let expected = payload.get("expectedHash").and_then(|v| v.as_str());
+            match handoff::save(&cwd, content, expected) {
+                Ok(value) => print_json(&value, compact),
+                Err(err) => {
+                    eprintln!("保存接续快照失败：{err}");
+                    process::exit(1);
+                }
+            }
+        }
+        "resolve" => {
+            let mut mode = "execute".to_string();
+            let mut compact = false;
+            let mut index = 1;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--mode" if index + 1 < args.len() => {
+                        mode = args[index + 1].clone();
+                        index += 1;
+                    }
+                    "--json" => compact = true,
+                    other => {
+                        eprintln!("resolve 参数无效：{other}");
+                        process::exit(1);
+                    }
+                }
+                index += 1;
+            }
+            let value = agents::omp::resolve_mode(&mode);
+            if value.get("error").is_some() {
+                eprintln!(
+                    "解析角色失败：{}",
+                    value["error"].as_str().unwrap_or("未知模式")
+                );
+                process::exit(1);
+            }
+            print_json(&value, compact);
         }
         "connect" => {
             let mut targets: Vec<String> = Vec::new();
@@ -335,6 +512,63 @@ fn main() {
                         eprintln!("  [失败] custom: {e}");
                         process::exit(1);
                     }
+                }
+            }
+        }
+        "zed-set" => {
+            let mut key: Option<String> = None;
+            let mut value: Option<String> = None;
+            let mut index = 1;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--path" if index + 1 < args.len() => {
+                        key = Some(args[index + 1].clone());
+                        index += 1;
+                    }
+                    "--value" if index + 1 < args.len() => {
+                        value = Some(args[index + 1].clone());
+                        index += 1;
+                    }
+                    _ => {}
+                }
+                index += 1;
+            }
+            let result = match (key, value) {
+                (Some(key), Some(value)) => zed::set_value(&key, &value),
+                _ => Err("需要 --path <a.b.c> 与 --value <值或 JSON>".to_string()),
+            };
+            match result {
+                Ok(value) => {
+                    println!("{}", serde_json::to_string_pretty(&value).unwrap_or_default())
+                }
+                Err(err) => {
+                    eprintln!("写入 Zed 设置失败：{err}");
+                    process::exit(1);
+                }
+            }
+        }
+        "zed-sync" => {
+            let mut mode = "status";
+            for arg in &args[1..] {
+                match arg.as_str() {
+                    "--preview" => mode = "preview",
+                    "--apply" => mode = "apply",
+                    _ => {}
+                }
+            }
+            let exe = connectors::current_exe_string();
+            let result: Result<serde_json::Value, String> = match mode {
+                "preview" => zed::preview(&exe),
+                "apply" => zed::apply(&exe),
+                _ => Ok(zed::status()),
+            };
+            match result {
+                Ok(value) => {
+                    println!("{}", serde_json::to_string_pretty(&value).unwrap_or_default())
+                }
+                Err(err) => {
+                    eprintln!("Zed 同步失败：{err}");
+                    process::exit(1);
                 }
             }
         }

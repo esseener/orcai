@@ -435,6 +435,60 @@ fn phrase_hit(text: &str, lower: &str, phrases: &[String]) -> bool {
     }
     false
 }
+// A reply-only instruction is a temporary interruption, not a new task. Ignore
+// quoted examples and the requested reply text when looking for other actions.
+fn direct_response(text: &str) -> bool {
+    let mut unquoted = String::new();
+    let mut quote = None;
+    for ch in text.chars() {
+        match (quote, ch) {
+            (None, '“') => { quote = Some('”'); unquoted.push(' '); }
+            (None, '‘') => { quote = Some('’'); unquoted.push(' '); }
+            (None, '"') => { quote = Some('"'); unquoted.push(' '); }
+            (Some(end), c) if c == end => { quote = None; unquoted.push(' '); }
+            (Some(_), _) => unquoted.push(' '),
+            _ => unquoted.push(ch),
+        }
+    }
+
+    let markers = ["请仅回复", "请只回复", "仅需回复", "只需回复", "仅回复", "只回复", "仅回答", "只回答"];
+    let Some((start, marker)) = markers.iter().filter_map(|marker| {
+        unquoted.match_indices(marker).find_map(|(index, _)| {
+            (!negated(&unquoted, index)).then_some((index, *marker))
+        })
+    }).min_by_key(|(index, _)| *index) else {
+        return false;
+    };
+    let reply_end = start + marker.len();
+    let suffix = &unquoted[reply_end..];
+    let punctuation = suffix.find(|ch: char| matches!(ch, '，' | ',' | '。' | '；' | ';' | '\n' | '！' | '!' | '？' | '?'))
+        .unwrap_or(suffix.len());
+    let end = ["然后", "并且", "同时"].iter()
+        .filter_map(|word| suffix.find(word)).min().unwrap_or(suffix.len()).min(punctuation);
+    let rest = format!("{} {}", &unquoted[..start], &suffix[end..]);
+    let actions = ["创建", "新建", "生成", "写入", "写文件", "修改", "编辑", "删除", "移除", "实现", "添加", "新增", "修复", "运行", "执行", "调用", "使用工具", "打开", "读取", "搜索", "查看", "检查", "构建", "安装", "部署", "继续做", "继续执行", "规划", "计划"];
+    for clause in rest.split(|ch: char| matches!(ch, '，' | ',' | '。' | '；' | ';' | '\n' | '！' | '!' | '？' | '?' | '但')) {
+        let mut denied = false;
+        for part in clause.split(|ch: char| matches!(ch, '或' | '和' | '及' | '、')) {
+            let part = part.trim();
+            if part.is_empty() { continue; }
+            if ["然后", "再", "并且", "同时"].iter().any(|word| part.starts_with(word)) {
+                denied = false;
+            }
+            for action in actions {
+                if let Some(index) = part.find(action) {
+                    let before = &part[..index];
+                    let is_denied = denied || NEGATION.iter().any(|word| before.contains(word));
+                    if !is_denied { return false; }
+                    denied = true;
+                }
+            }
+            if NEGATION.iter().any(|word| part.contains(word)) { denied = true; }
+        }
+    }
+    true
+}
+
 
 fn explicit_command(text: &str) -> Option<&'static str> {
     let trimmed = text.trim_start();
@@ -555,6 +609,10 @@ pub fn classify(
             decide_execute("command", "显式 /exec")
         };
     }
+    if direct_response(text) {
+        return decide_execute("direct-response", "用户只要求直接回复");
+    }
+
 
     if phrase_hit(text, &lower, &rules.replan_phrases)
         || (rules.use_builtin && contains_any(text, &lower, REPLAN))
@@ -785,15 +843,17 @@ pub fn route(
     } else {
         classify(message, current.as_deref(), ready, &state.rules)
     };
-    state.sessions.insert(
-        session.to_string(),
-        SessionState {
-            mode: decision.mode.clone(),
-            updated_at: now_ms(),
-            source: decision.source.clone(),
-            cwd: cwd_value.clone(),
-        },
-    );
+    if decision.source != "direct-response" {
+        state.sessions.insert(
+            session.to_string(),
+            SessionState {
+                mode: decision.mode.clone(),
+                updated_at: now_ms(),
+                source: decision.source.clone(),
+                cwd: cwd_value.clone(),
+            },
+        );
+    }
     save_state(&state)?;
     Ok(build_decision(&state, &decision, ready, session))
 }
@@ -802,10 +862,7 @@ pub fn route(
 
 const EXTENSION_SOURCE: &str = include_str!("../extensions/fusion-loop.ts");
 
-/// The console only sees a normal exit from OMP. To restart OMP inside the same
-/// terminal, `omp` has to resolve to a launcher that outlives the old process:
-/// `omp.cmd` runs `omp-main.ps1`, which runs the real omp in the foreground and
-/// consumes `.omp/gogo-restart.json` left by `/gogo`.
+// The `omp` entry runs the Fusion executable in launcher mode.
 fn user_path_raw() -> Option<String> {
     let out = Command::new("reg")
         .args(["query", "HKCU\\Environment", "/v", "Path"])
@@ -836,23 +893,60 @@ pub fn omp_shim_dir() -> Option<PathBuf> {
         .map(|local| local.join("OrzicFusion").join("bin"))
 }
 
-/// `omp` must resolve to a launcher that outlives the old process: it runs the
-/// real omp in this console and consumes `.omp/gogo-restart.json` after a
-/// confirmed `/gogo` save. The launcher is a native exe, so arguments are
-/// forwarded verbatim (a cmd/PowerShell wrapper strips quotes from JSON values).
+/// `omp.exe` is a terminal entry: it stays console-subsystem so the shell waits
+/// for it and the child omp shares its console. The desktop entry is
+/// GUI-subsystem (a double-click opens no console window), so the copy installed
+/// under the omp name has its PE subsystem header switched back to console.
+fn force_console_subsystem(path: &std::path::Path) -> Result<(), String> {
+    const CONSOLE_SUBSYSTEM: u16 = 3;
+    const OPTIONAL_SUBSYSTEM_OFFSET: usize = 68;
+    let mut bytes = fs::read(path).map_err(|e| format!("无法读取 {}: {e}", path.display()))?;
+    if bytes.len() < 0x40 || &bytes[..2] != b"MZ" {
+        return Err(format!("{} 不是 Windows 可执行文件", path.display()));
+    }
+    let pe = u32::from_le_bytes([bytes[0x3c], bytes[0x3d], bytes[0x3e], bytes[0x3f]]) as usize;
+    let optional = pe + 24;
+    if bytes.len() < optional + OPTIONAL_SUBSYSTEM_OFFSET + 2 || &bytes[pe..pe + 4] != b"PE\0\0" {
+        return Err(format!("{} 的 PE 头不可识别", path.display()));
+    }
+    let magic = u16::from_le_bytes([bytes[optional], bytes[optional + 1]]);
+    if magic != 0x10b && magic != 0x20b {
+        return Err(format!("{} 的 PE 可选头 magic 不支持", path.display()));
+    }
+    let at = optional + OPTIONAL_SUBSYSTEM_OFFSET;
+    if u16::from_le_bytes([bytes[at], bytes[at + 1]]) != CONSOLE_SUBSYSTEM {
+        bytes[at..at + 2].copy_from_slice(&CONSOLE_SUBSYSTEM.to_le_bytes());
+        fs::write(path, &bytes).map_err(|e| format!("无法写入 {}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// Install the same executable under the `omp.exe` entry name.
 pub fn install_omp_shim() -> Result<PathBuf, String> {
     let dir = omp_shim_dir().ok_or_else(|| "未找到 LOCALAPPDATA".to_string())?;
     fs::create_dir_all(&dir)
         .map_err(|e| format!("无法创建 {}: {e}", dir.display()))?;
 
-    let launcher = std::env::current_exe()
-        .map_err(|e| format!("无法定位当前程序: {e}"))?
-        .parent()
-        .map(|parent| parent.join("omp-launcher.exe"))
-        .filter(|path| path.is_file())
-        .ok_or_else(|| "找不到 omp-launcher.exe（应与 orzic-fusion.exe 同目录）".to_string())?;
-    fs::copy(&launcher, dir.join("omp.exe"))
-        .map_err(|e| format!("无法安装 omp 入口: {e}"))?;
+    let executable = std::env::current_exe()
+        .map_err(|e| format!("无法定位当前程序: {e}"))?;
+    let target_exe = dir.join("omp.exe");
+    let staged = dir.join("omp-new.exe");
+    fs::copy(&executable, &staged)
+        .map_err(|e| format!("无法准备 omp 入口: {e}"))?;
+    force_console_subsystem(&staged)?;
+    if target_exe.exists() {
+        let previous = dir.join(format!("omp-previous-{}.exe", std::process::id()));
+        fs::rename(&target_exe, &previous)
+            .map_err(|e| format!("无法替换 omp 入口: {e}"))?;
+        fs::rename(&staged, &target_exe).map_err(|e| {
+            let _ = fs::rename(&previous, &target_exe);
+            format!("无法安装 omp 入口: {e}")
+        })?;
+        let _ = fs::remove_file(previous);
+    } else {
+        fs::rename(&staged, &target_exe)
+            .map_err(|e| format!("无法安装 omp 入口: {e}"))?;
+    }
     for legacy in ["omp.cmd", "omp-main.ps1"] {
         let _ = fs::remove_file(dir.join(legacy));
     }
@@ -889,10 +983,35 @@ pub fn install_omp_shim() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// OMP 自动加载 `<agent>/extensions` 下所有 `*.{ts,js}`，不只看 config 里登记的路径。
+/// 旧版本备份留在这个目录会被一并加载：提示注入双份、自动保存触发两次、旧逻辑改回长文本。
+/// 把它们移进 orzic-backup，保留现场但不再参与加载。
+fn quarantine_stale_extensions(dir: &std::path::Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let backup = crate::config::backup_dir_for(dir);
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let is_stale = name != "fusion-loop.ts"
+            && name.starts_with("fusion-loop.")
+            && (name.ends_with(".ts") || name.ends_with(".js"));
+        if !is_stale || fs::create_dir_all(&backup).is_err() {
+            continue;
+        }
+        let from = entry.path();
+        let to = backup.join(&name);
+        if fs::rename(&from, &to).is_err() {
+            let _ = fs::copy(&from, &to).and_then(|_| fs::remove_file(&from));
+        }
+    }
+}
+
 pub fn install_extension() -> Result<Value, String> {
     let dir = omp_agent_dir().join("extensions");
     fs::create_dir_all(&dir)
         .map_err(|e| format!("无法创建 OMP 扩展目录 {}: {e}", dir.display()))?;
+    quarantine_stale_extensions(&dir);
     let path = dir.join("fusion-loop.ts");
     write_text_atomic(&path, EXTENSION_SOURCE, None)?;
 
@@ -925,6 +1044,16 @@ pub fn install_extension() -> Result<Value, String> {
         &serde_json::to_string(&Value::Array(list)).map_err(|e| e.to_string())?,
     ])?;
 
+    // Presenters are opt-in in OMP; the extension's compact tool rows need this on.
+    // An older OMP without the key must not fail the whole install.
+    let presenters = omp::cli_plain(&[
+        "config",
+        "set",
+        "extensionRenderers.transcriptPresenters",
+        "true",
+    ])
+    .is_ok();
+
     let mut state = load_state();
     let _ = refresh_roles(&mut state);
     let _ = save_state(&state);
@@ -937,6 +1066,7 @@ pub fn install_extension() -> Result<Value, String> {
         "extension": target,
         "exe": exe,
         "shim": shim.to_string_lossy(),
+        "transcriptPresenters": presenters,
         "routeState": state_path().to_string_lossy(),
     }))
 }
@@ -974,6 +1104,63 @@ mod tests {
     fn rules() -> RouteRules {
         RouteRules::default()
     }
+
+    #[test]
+    fn shim_copy_switches_pe_subsystem_to_console() {
+        // Minimal PE32+ image: DOS header to 0x40, PE signature, COFF header,
+        // then an optional header whose subsystem field sits at +68.
+        let mut image = vec![0u8; 0x40 + 4 + 20 + 70];
+        image[..2].copy_from_slice(b"MZ");
+        image[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+        image[0x40..0x44].copy_from_slice(b"PE\0\0");
+        let optional = 0x40 + 24;
+        image[optional..optional + 2].copy_from_slice(&0x20bu16.to_le_bytes());
+        image[optional + 68..optional + 70].copy_from_slice(&2u16.to_le_bytes());
+        let path = std::env::temp_dir().join(format!("orzic-shim-{}.exe", std::process::id()));
+        std::fs::write(&path, &image).unwrap();
+        force_console_subsystem(&path).unwrap();
+        let patched = std::fs::read(&path).unwrap();
+        assert_eq!(
+            u16::from_le_bytes([patched[optional + 68], patched[optional + 69]]),
+            3
+        );
+        assert_eq!(&patched[..2], b"MZ");
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn shim_patch_rejects_non_pe_files() {
+        let path = std::env::temp_dir().join(format!("orzic-notpe-{}.exe", std::process::id()));
+        std::fs::write(&path, b"not a pe").unwrap();
+        assert!(force_console_subsystem(&path).is_err());
+        std::fs::remove_file(&path).unwrap();
+    }
+    #[test]
+    fn reply_only_interrupts_without_authorizing_other_actions() {
+        for text in [
+            "这是自动保存存活测试。请仅回复测试就绪，不要运行工具或创建文件。",
+            "只回复收到",
+            "请仅回复收到，不要创建或修改文件",
+            "请仅回复收到，不要运行工具，也不要创建文件",
+            "请仅回复‘创建文件’",
+        ] {
+            for current in [None, Some("plan"), Some("execute")] {
+                let decision = classify(text, current, false, &rules());
+                assert_eq!(decision.mode, "execute", "{text}");
+                assert_eq!(decision.source, "direct-response", "{text}");
+            }
+        }
+        for text in [
+            "创建文件后只回复文件名",
+            "只回复收到，然后创建文件",
+            "不要运行工具，但创建文件后只回复文件名",
+            "示例：‘只回复收到’，请创建文件",
+            "不要只回复收到，创建文件",
+        ] {
+            assert_ne!(classify(text, None, false, &rules()).source, "direct-response", "{text}");
+        }
+    }
+
 
     #[test]
     fn new_wish_starts_on_the_planner() {

@@ -48,6 +48,8 @@ pub struct BuiltinTarget {
 pub const FORMAT_MCP_SERVERS: &str = "mcpServers";
 pub const FORMAT_OPENCODE: &str = "opencode";
 pub const FORMAT_CODEX: &str = "codex";
+/// Zed keeps MCP servers under `context_servers` in a JSONC settings file.
+pub const FORMAT_ZED: &str = "zed";
 
 /// Capabilities Fusion actually manages for a target. Empty means the target
 /// only gets MCP registration; the UI must not invent model or session forms.
@@ -56,6 +58,7 @@ pub fn capabilities_for(id: &str) -> &'static [&'static str] {
         "omp" => &["角色模型", "路由开关", "每轮路由", "验收"],
         "opencode" => &["角色模型", "受控会话", "验收"],
         "codex" => &["角色模型", "受控会话", "验收"],
+        "zed" => &["角色卡模型", "每轮路由", "交接快照", "验收"],
         _ => &[],
     }
 }
@@ -128,6 +131,13 @@ pub fn builtin_targets() -> Vec<BuiltinTarget> {
             path: home.join(".gemini").join("settings.json"),
             format: FORMAT_MCP_SERVERS,
         },
+        BuiltinTarget {
+            id: "zed",
+            label: "Zed",
+            kind: "Desktop IDE · Agent Panel",
+            path: crate::zed::settings_path(),
+            format: FORMAT_ZED,
+        },
     ]
 }
 
@@ -172,11 +182,7 @@ fn opencode_entry<'a>(value: &'a Value, server_name: &str) -> Option<&'a Value> 
         .get("mcp")
         .and_then(|mcp| mcp.get("servers"))
         .and_then(|servers| servers.get(server_name))
-        .or_else(|| {
-            value
-                .get("mcp")
-                .and_then(|mcp| mcp.get(server_name))
-        })
+        .or_else(|| value.get("mcp").and_then(|mcp| mcp.get(server_name)))
 }
 
 fn codex_env_for(path: &Path) -> Vec<(&'static str, String)> {
@@ -277,9 +283,7 @@ fn codex_entry_matches(value: &Value, exe: &str) -> bool {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    command.eq_ignore_ascii_case(exe)
-        && args.len() == 1
-        && args[0].as_str() == Some("mcp")
+    command.eq_ignore_ascii_case(exe) && args.len() == 1 && args[0].as_str() == Some("mcp")
 }
 
 /// Codex owns its config and has a native `mcp add/remove` command. Using it
@@ -350,6 +354,22 @@ fn inspect(path: &Path, server_name: &str, format: &str) -> (bool, bool, Option<
             }
             Ok(None) => (true, false, None),
             Err(error) => (true, false, Some(error)),
+        };
+    }
+    if format == FORMAT_ZED {
+        // Zed's file is JSONC, so it is read through the span-tolerant parser
+        // rather than `read_json`.
+        return match crate::zed::read_settings() {
+            Ok(Some(value)) => {
+                let connected = value
+                    .get("context_servers")
+                    .and_then(|servers| servers.get(server_name))
+                    .map(Value::is_object)
+                    .unwrap_or(false);
+                (true, connected, None)
+            }
+            Ok(None) => (false, false, None),
+            Err(e) => (true, false, Some(e)),
         };
     }
     match read_json(path) {
@@ -466,9 +486,7 @@ pub fn connect_opencode(
     }
 
     let desired = opencode_desired(exe);
-    let mcp = root
-        .entry("mcp".to_string())
-        .or_insert_with(|| json!({}));
+    let mcp = root.entry("mcp".to_string()).or_insert_with(|| json!({}));
     let mcp = mcp
         .as_object_mut()
         .ok_or_else(|| format!("{} 中的 mcp 不是对象，拒绝覆盖", config_path.display()))?;
@@ -584,6 +602,8 @@ pub fn connect_target_by_id(id: &str, enable: bool) -> Result<Value, String> {
             connect_opencode(&def.path, SERVER_NAME, &exe, enable)?;
         } else if def.format == FORMAT_CODEX {
             connect_codex(&def.path, SERVER_NAME, &exe, enable)?;
+        } else if def.format == FORMAT_ZED {
+            crate::zed::connect_mcp(&exe, enable)?;
         } else {
             connect_to_path(&def.path, SERVER_NAME, &exe, enable)?;
         }
@@ -700,7 +720,6 @@ pub fn snippets(exe: &str) -> Value {
         "zed": serde_json::to_string_pretty(&json!({
             "context_servers": {
                 SERVER_NAME: {
-                    "source": "custom",
                     "command": exe,
                     "args": ["mcp"],
                     "env": {}
@@ -855,7 +874,11 @@ mod tests {
         fs::write(&flat, r#"{"mcp":{"fusion":{"command":["x"]}}}"#).unwrap();
         assert!(inspect(&flat, SERVER_NAME, FORMAT_OPENCODE).1);
         let nested = dir.join("nested.json");
-        fs::write(&nested, r#"{"mcp":{"servers":{"fusion":{"command":["x"]}}}}"#).unwrap();
+        fs::write(
+            &nested,
+            r#"{"mcp":{"servers":{"fusion":{"command":["x"]}}}}"#,
+        )
+        .unwrap();
         assert!(inspect(&nested, SERVER_NAME, FORMAT_OPENCODE).1);
         let _ = fs::remove_dir_all(&dir);
     }

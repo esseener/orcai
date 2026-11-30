@@ -28,11 +28,15 @@ pub fn appdata_dir() -> PathBuf {
 }
 
 /// OMP's agent directory. `ORZIC_AGENT_DIR` is an explicit override used by
-/// tests and by users with a non-default profile.
+/// tests and by users with a non-default profile; `PI_CODING_AGENT_DIR` is
+/// OMP's own variable, honoured so a session started under it keeps Fusion on
+/// the same config, credentials and MCP registration.
 pub fn omp_agent_dir() -> PathBuf {
-    if let Ok(p) = env::var("ORZIC_AGENT_DIR") {
-        if !p.trim().is_empty() {
-            return PathBuf::from(p);
+    for key in ["ORZIC_AGENT_DIR", "PI_CODING_AGENT_DIR"] {
+        if let Ok(p) = env::var(key) {
+            if !p.trim().is_empty() {
+                return PathBuf::from(p);
+            }
         }
     }
     home_dir().join(".omp").join("agent")
@@ -60,11 +64,8 @@ pub fn opencode_config_path() -> PathBuf {
         .join("opencode.json")
 }
 
-pub fn opencode_agents_dir() -> PathBuf {
-    home_dir()
-        .join(".config")
-        .join("opencode")
-        .join("agents")
+pub fn opencode_profile_dir() -> PathBuf {
+    omp_agent_dir().join("opencode-profile")
 }
 
 pub fn opencode_state_file() -> PathBuf {
@@ -72,7 +73,7 @@ pub fn opencode_state_file() -> PathBuf {
 }
 
 pub fn opencode_models_cache_file() -> PathBuf {
-    omp_agent_dir().join("orzic-fusion-opencode-models.json")
+    opencode_profile_dir().join("models.json")
 }
 
 /// Codex stores its global config under `$CODEX_HOME` (default `~/.codex`).

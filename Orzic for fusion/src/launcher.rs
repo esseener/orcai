@@ -1,10 +1,6 @@
-//! `omp` launcher for `/gogo`.
+//! OMP launcher mode of the Fusion executable.
 //!
-//! Runs the real omp in this terminal's console and waits for it. When omp
-//! exits after a confirmed save it leaves `.omp/gogo-restart.json` carrying the
-//! token of this launch; the launcher consumes that marker and starts a fresh
-//! omp in the same console with the continuation message. A normal exit
-//! (`Ctrl+D`, `/exit`) leaves no marker, so the launcher returns to the shell.
+//! Runs OMP in the same console and consumes the restart marker after `/gogo`.
 //!
 //! Arguments are forwarded verbatim from `GetCommandLineW`, so JSON values and
 //! quoted paths reach omp unchanged — a `cmd`/PowerShell wrapper cannot promise
@@ -20,6 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[link(name = "kernel32")]
 extern "system" {
     fn GetCommandLineW() -> *const u16;
+    fn AttachConsole(process_id: u32) -> i32;
     fn SetConsoleCtrlHandler(
         handler: Option<unsafe extern "system" fn(u32) -> i32>,
         add: i32,
@@ -31,12 +28,16 @@ unsafe extern "system" fn ignore_ctrl_event(_kind: u32) -> i32 {
     1
 }
 
+const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+
 #[derive(Deserialize)]
 struct Marker {
     #[serde(default)]
     run: String,
     #[serde(default)]
     cwd: String,
+    #[serde(default)]
+    session: String,
     #[serde(default)]
     message: String,
     #[serde(default)]
@@ -108,19 +109,28 @@ fn path_contains_launcher(dir: &Path) -> bool {
     dir.join("omp-launcher.exe").is_file()
 }
 
-fn resolve_omp() -> Result<PathBuf, String> {
+pub(crate) fn resolve_omp(launcher: &Path) -> Result<PathBuf, String> {
+    let launcher = std::fs::canonicalize(launcher).unwrap_or_else(|_| launcher.to_path_buf());
+    let installed_shim = crate::route::omp_shim_dir()
+        .and_then(|dir| std::fs::canonicalize(dir.join("omp.exe")).ok());
+    let is_omp = |path: &Path| {
+        if !path.is_file() {
+            return false;
+        }
+        let canonical = std::fs::canonicalize(path).ok();
+        let path = canonical.as_deref().unwrap_or(path).as_os_str();
+        !path.eq_ignore_ascii_case(launcher.as_os_str())
+            && !installed_shim.as_ref().is_some_and(|shim| path.eq_ignore_ascii_case(shim.as_os_str()))
+    };
     if let Some(explicit) = std::env::var_os("ORZIC_OMP_EXE") {
         let path = PathBuf::from(explicit);
-        if path.is_file() {
+        if is_omp(&path) {
             return Ok(path);
         }
     }
-    let self_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf));
     if let Some(home) = std::env::var_os("USERPROFILE") {
         let candidate = PathBuf::from(home).join(".bun").join("bin").join("omp.exe");
-        if candidate.is_file() {
+        if is_omp(&candidate) {
             return Ok(candidate);
         }
     }
@@ -129,17 +139,17 @@ fn resolve_omp() -> Result<PathBuf, String> {
             .join("Microsoft")
             .join("WindowsApps")
             .join("omp.exe");
-        if candidate.is_file() {
+        if is_omp(&candidate) {
             return Ok(candidate);
         }
     }
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths) {
-            if Some(&dir) == self_dir.as_ref() || path_contains_launcher(&dir) {
+            if path_contains_launcher(&dir) {
                 continue;
             }
             let candidate = dir.join("omp.exe");
-            if candidate.is_file() {
+            if is_omp(&candidate) {
                 return Ok(candidate);
             }
         }
@@ -158,11 +168,14 @@ fn same_dir(a: &str, b: &str) -> bool {
     left.eq_ignore_ascii_case(right)
 }
 
-fn main() {
+pub fn run(launcher: &Path) -> ! {
     unsafe {
+        // The shared executable uses the Windows subsystem. A terminal shell
+        // gives its launcher a parent console that Rust must explicitly attach.
+        AttachConsole(ATTACH_PARENT_PROCESS);
         SetConsoleCtrlHandler(Some(ignore_ctrl_event), 1);
     }
-    let omp = match resolve_omp() {
+    let omp = match resolve_omp(launcher) {
         Ok(path) => path,
         Err(message) => {
             eprintln!("Orzic Fusion: {message}");
@@ -173,10 +186,24 @@ fn main() {
     let cwd_text = cwd.to_string_lossy().to_string();
     let marker = cwd.join(".omp").join("gogo-restart.json");
     let mut tail = command_line_tail();
+    let mut leader_from: Option<String> = None;
 
     loop {
         let token = new_token();
-        let mut command = Command::new(&omp);
+        // Bun's installed shim may open a separate console when spawned from a
+        // pseudoterminal. Start the same installed CLI directly in this console.
+        let mut command = match crate::agents::omp::bun_cli(&omp.to_string_lossy()) {
+            Some((bun, cli)) => {
+                let mut command = Command::new(bun);
+                command.arg(cli);
+                command
+            }
+            None => Command::new(&omp),
+        };
+        command.env_remove("ORZIC_LEADER_FROM");
+        if let Some(session) = &leader_from {
+            command.env("ORZIC_LEADER_FROM", session);
+        }
         if !tail.is_empty() {
             command.raw_arg(&tail);
         }
@@ -209,6 +236,7 @@ fn main() {
             std::process::exit(code);
         }
         trace("relaunch");
+        leader_from = if request.session.is_empty() { None } else { Some(request.session) };
         tail = if request.message.trim().is_empty() {
             OsString::from(FALLBACK_MESSAGE)
         } else {

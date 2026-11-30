@@ -3,6 +3,7 @@ use crate::agents::{codex, omp, opencode};
 use crate::connectors::{self, CustomTarget, SERVER_NAME};
 use crate::memory;
 use crate::state;
+use crate::zed;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 
@@ -17,6 +18,78 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+#[cfg(windows)]
+mod desktop_instance {
+    use std::ffi::c_void;
+    use std::thread;
+    use std::time::Duration;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateMutexW(attributes: *const c_void, initial_owner: i32, name: *const u16) -> isize;
+        fn GetLastError() -> u32;
+        fn CloseHandle(handle: isize) -> i32;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn FindWindowW(class: *const u16, title: *const u16) -> isize;
+        fn IsWindowVisible(hwnd: isize) -> i32;
+        fn IsIconic(hwnd: isize) -> i32;
+        fn ShowWindow(hwnd: isize, command: i32) -> i32;
+        fn SetForegroundWindow(hwnd: isize) -> i32;
+    }
+
+    pub struct Guard(isize);
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+
+    fn activate_existing() -> bool {
+        let hwnd = unsafe {
+            FindWindowW(
+                super::ui_window::DEFAULT_WINDOW_CLASS.as_ptr(),
+                std::ptr::null(),
+            )
+        };
+        if hwnd == 0 || unsafe { IsWindowVisible(hwnd) } == 0 {
+            return false;
+        }
+        unsafe {
+            if IsIconic(hwnd) != 0 {
+                ShowWindow(hwnd, 9);
+            }
+            SetForegroundWindow(hwnd);
+        }
+        true
+    }
+
+    pub fn acquire() -> Result<Option<Guard>, String> {
+        let name = windows::core::w!("Local\\OrzicFusionConsole");
+        let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+        if handle == 0 {
+            return Err("无法创建控制台实例锁".to_string());
+        }
+        let already_exists = unsafe { GetLastError() } == 183;
+        let guard = Guard(handle);
+        if !already_exists {
+            return Ok(Some(guard));
+        }
+        // The first instance can still be creating its WebView window.
+        for _ in 0..150 {
+            if activate_existing() {
+                return Ok(None);
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        Err("已有控制台正在运行，但无法找到其窗口".to_string())
+    }
+}
 
 const HTML_INDEX: &str = include_str!("ui/index.html");
 const CSS_STYLE: &str = include_str!("ui/style.css");
@@ -235,7 +308,7 @@ mod win_icon {
         }
     }
 
-    fn paint_frame(hwnd: isize) {
+    pub(super) fn paint_frame(hwnd: isize) {
         unsafe {
             let dark: i32 = 1;
             let _ = DwmSetWindowAttribute(
@@ -305,6 +378,14 @@ fn open_desktop_window(url: &str) {
     if let Some(browser) = find_browser_exe() {
         let _ = Command::new(browser)
             .arg(format!("--app={url}"))
+            // Match the native host's compact first window. Chromium may
+            // reuse a running profile and ignore this, which is why the
+            // fallback is measured separately.
+            .arg(format!(
+                "--window-size={},{}",
+                ui_window::TARGET_WIDTH_DIP,
+                ui_window::TARGET_HEIGHT_DIP
+            ))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -404,6 +485,27 @@ fn dispatch_api(
             let force = query.contains("force=1");
             Some(Ok(omp::console_status(query.contains("fast=1"), force)))
         }
+        ("GET", "/api/omp/advisor-zh") => {
+            life.touch();
+            Some(Ok(crate::omp_zh::status()))
+        }
+        ("POST", "/api/omp/advisor-zh") => {
+            life.touch();
+            // Restore stays on the CLI; a request can only apply the patch.
+            Some(Ok(crate::omp_zh::apply()))
+        }
+        ("GET", "/api/zed/status") => {
+            life.touch();
+            Some(zed::console_status())
+        }
+        ("POST", "/api/zed/role") => {
+            life.touch();
+            let role = body.get("role").and_then(Value::as_str).unwrap_or("");
+            let provider = body.get("provider").and_then(Value::as_str).unwrap_or("");
+            let model = body.get("model").and_then(Value::as_str).unwrap_or("");
+            let effort = body.get("effort").and_then(Value::as_str);
+            Some(zed::save_role(role, provider, model, effort))
+        }
         ("GET", "/api/agents") => {
             life.touch();
             Some(Ok(agents_payload()))
@@ -417,10 +519,7 @@ fn dispatch_api(
             Some(Ok(json!({ "ok": true })))
         }
         ("POST", "/api/window") => {
-            let action = body
-                .get("action")
-                .and_then(Value::as_str)
-                .unwrap_or("");
+            let action = body.get("action").and_then(Value::as_str).unwrap_or("");
             Some(window_action(action).map(|_| json!({ "ok": true })))
         }
         ("POST", "/api/closing") => {
@@ -430,10 +529,7 @@ fn dispatch_api(
         ("GET", "/api/models") => {
             life.touch();
             let force = query.contains("force=1");
-            Some(
-                omp::list_models(force)
-                    .map(|models| json!({ "models": models })),
-            )
+            Some(omp::list_models(force).map(|models| json!({ "models": models })))
         }
         ("POST", "/api/save") => Some(omp::save(body).map(|_| state::build(false))),
         ("POST", "/api/opencode") => {
@@ -444,10 +540,7 @@ fn dispatch_api(
                 .unwrap_or("")
                 .trim()
                 .to_string();
-            let force = body
-                .get("force")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let force = body.get("force").and_then(Value::as_bool).unwrap_or(false);
             Some(Ok(opencode::status(&cwd, force)))
         }
         ("POST", "/api/opencode/save") => Some(opencode::save_roles(body)),
@@ -460,10 +553,7 @@ fn dispatch_api(
                 .unwrap_or("")
                 .trim()
                 .to_string();
-            let force = body
-                .get("force")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let force = body.get("force").and_then(Value::as_bool).unwrap_or(false);
             Some(Ok(codex::status(&cwd, force)))
         }
         ("POST", "/api/codex/save") => Some(codex::save_roles(body)),
@@ -489,10 +579,7 @@ fn dispatch_api(
                 .get("enabled")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let rework = body
-                .get("rework")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let rework = body.get("rework").and_then(Value::as_bool).unwrap_or(false);
             let all = acceptance::set_auto(&cwd, enabled, rework)?;
             Ok(json!({
                 "auto": all,
@@ -501,13 +588,8 @@ fn dispatch_api(
         })()),
         ("POST", "/api/connectors/toggle") => {
             let id = body.get("id").and_then(Value::as_str).unwrap_or("");
-            let enable = body
-                .get("enable")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            Some(
-                connectors::connect_target_by_id(id, enable).map(|_| agents_payload()),
-            )
+            let enable = body.get("enable").and_then(Value::as_bool).unwrap_or(true);
+            Some(connectors::connect_target_by_id(id, enable).map(|_| agents_payload()))
         }
         ("POST", "/api/connectors/custom") => Some((|| {
             let path = body
@@ -522,10 +604,7 @@ fn dispatch_api(
                 .map(str::trim)
                 .filter(|l| !l.is_empty())
                 .unwrap_or(path);
-            let enable = body
-                .get("enable")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
+            let enable = body.get("enable").and_then(Value::as_bool).unwrap_or(true);
             connectors::connect_to_path(
                 &PathBuf::from(path),
                 SERVER_NAME,
@@ -600,7 +679,11 @@ fn handle_client(mut stream: TcpStream, token: &str, life: &Arc<UiLifecycle>) {
 
     if let Some(host) = headers.get("host") {
         if !is_loopback_host(host) {
-            send_json(&mut stream, "403 Forbidden", &json!({ "error": "Invalid Host" }));
+            send_json(
+                &mut stream,
+                "403 Forbidden",
+                &json!({ "error": "Invalid Host" }),
+            );
             return;
         }
     }
@@ -740,6 +823,15 @@ fn serve_connections(listener: TcpListener, token: String, life: Arc<UiLifecycle
 }
 
 pub fn run_ui_server(port: u16, open_window: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    let desktop_guard = if open_window && port == 0 {
+        match desktop_instance::acquire()? {
+            Some(guard) => Some(guard),
+            None => return Ok(()),
+        }
+    } else {
+        None
+    };
     let listener = TcpListener::bind(("127.0.0.1", port))
         .map_err(|e| format!("无法监听 127.0.0.1:{port}: {e}"))?;
     listener
@@ -779,7 +871,8 @@ pub fn run_ui_server(port: u16, open_window: bool) -> Result<(), String> {
     if open_window {
         #[cfg(windows)]
         {
-            if let Err(error) = ui_window::run(&url, Arc::clone(&life)) {
+            let native_url = format!("http://127.0.0.1:{actual_port}/?frame=native#token={token}");
+            if let Err(error) = ui_window::run(&native_url, Arc::clone(&life), desktop_guard.is_some()) {
                 eprintln!("原生 WebView2 窗口不可用（{error}），回退到 Edge 窗口");
                 open_desktop_window(&url);
             }

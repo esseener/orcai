@@ -4,6 +4,7 @@ use crate::connectors::{self, CustomTarget, SERVER_NAME};
 use crate::handoff;
 use crate::route;
 use crate::state;
+use crate::zed;
 use serde_json::{json, Map, Value};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::PathBuf;
@@ -13,6 +14,26 @@ use std::process::{Command, Stdio};
 use std::os::windows::process::CommandExt;
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
+
+/// Every tool this server exposes. Zed profiles whitelist fusion tools by name,
+/// so this list is the single place that has to stay in sync with `tools_schema`.
+pub fn tool_names() -> &'static [&'static str] {
+    &[
+        "fusion_status",
+        "fusion_models",
+        "fusion_roles_set",
+        "fusion_save",
+        "fusion_resolve",
+        "fusion_route",
+        "fusion_install_omp",
+        "fusion_handoff_read",
+        "fusion_handoff_save",
+        "fusion_accept",
+        "fusion_connect",
+        "fusion_open_console",
+        "fusion_zed_sync",
+    ]
+}
 
 fn write_message(out: &mut impl Write, msg: &Value) -> io::Result<()> {
     let line = serde_json::to_string(msg).unwrap_or_else(|_| "{}".into());
@@ -122,14 +143,15 @@ fn tools_schema() -> Value {
         },
         {
             "name": "fusion_route",
-            "description": "Per-message hybrid router. Feed the user message; returns plan or execute with the role selector and thinking level. Events: refresh the role cache, plan-written handoff, rework keeps the executor, reset a session.",
+            "description": "Per-message hybrid router. Feed the user message; returns plan or execute with the role selector and thinking level. Set client=zed to also get the matching Zed agent profile, provider, model and effort. Events: refresh the role cache, plan-written handoff, rework keeps the executor, reset a session.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "message": { "type": "string", "description": "The user's message for this turn." },
                     "sessionId": { "type": "string", "description": "Stable session key; defaults to 'default'." },
                     "cwd": { "type": "string", "description": "Workspace root used to detect a non-empty PLAN.md." },
-                    "event": { "type": "string", "enum": ["refresh", "plan-written", "rework", "reset"] }
+                    "event": { "type": "string", "enum": ["refresh", "plan-written", "rework", "reset"] },
+                    "client": { "type": "string", "enum": ["omp", "zed"], "description": "zed adds a `zed` projection: profile id, provider, model and effort." }
                 }
             }
         },
@@ -187,6 +209,21 @@ fn tools_schema() -> Value {
             }
         },
         {
+            "name": "fusion_zed_sync",
+            "description": "Port OMP model roles into Zed: register the fusion MCP server in Zed's settings.json and write one agent profile per role (plan/execute/review/advisor/smol/slow) with its model, thinking effort, and tool set. Read-only profiles disable write tools so the planning gate is enforced by Zed itself. action=status shows the mapping, action=preview returns the exact settings diff, action=apply writes it (backup first, comments preserved), action=set-role writes one profile's model (empty model clears it, everything else on the card is preserved).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["status", "preview", "apply", "set-role"], "default": "status" },
+                    "exe": { "type": "string", "description": "Absolute path written as the MCP command. Defaults to the running executable." },
+                    "role": { "type": "string", "description": "For set-role: plan / default / advisor / smol / slow / review." },
+                    "provider": { "type": "string", "description": "For set-role: Zed provider id, e.g. magpie." },
+                    "model": { "type": "string", "description": "For set-role: model id inside that provider. Empty clears the model." },
+                    "effort": { "type": "string", "description": "For set-role: low | medium | high | xhigh | max, or empty for the model default." }
+                }
+            }
+        },
+        {
             "name": "fusion_open_console",
             "description": "Launch the Orzic for fusion desktop console window.",
             "inputSchema": { "type": "object", "properties": {} }
@@ -194,14 +231,15 @@ fn tools_schema() -> Value {
     ])
 }
 
-fn connect_custom(
-    custom_path: &str,
-    label: Option<&str>,
-    action: &str,
-) -> Result<Value, String> {
+fn connect_custom(custom_path: &str, label: Option<&str>, action: &str) -> Result<Value, String> {
     let path = PathBuf::from(custom_path);
     let enable = action == "connect";
-    connectors::connect_to_path(&path, SERVER_NAME, &connectors::current_exe_string(), enable)?;
+    connectors::connect_to_path(
+        &path,
+        SERVER_NAME,
+        &connectors::current_exe_string(),
+        enable,
+    )?;
     if enable {
         let label = label
             .map(str::trim)
@@ -266,7 +304,25 @@ fn call_tool(name: &str, args: &Map<String, Value>) -> Result<Value, String> {
                 .unwrap_or("default");
             let cwd = args.get("cwd").and_then(Value::as_str).unwrap_or("");
             let event = args.get("event").and_then(Value::as_str);
-            route::route(message, session, cwd, event)
+            let mut decision = route::route(message, session, cwd, event)?;
+            if args.get("client").and_then(Value::as_str) == Some("zed") {
+                let models = omp::list_models(false).unwrap_or_default();
+                let settings = zed::read_settings()
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| json!({}));
+                let catalog = zed::zed_catalog(&settings);
+                let selector = decision
+                    .get("selector")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let mut mapped = zed::map_selector(selector, &models, &catalog).to_json();
+                if let Some(role) = decision.get("role").and_then(Value::as_str) {
+                    mapped["profile"] = json!(zed::profile_id(role));
+                }
+                decision["zed"] = mapped;
+            }
+            Ok(decision)
         }
         "fusion_handoff_read" => {
             let cwd = args.get("cwd").and_then(Value::as_str).unwrap_or("");
@@ -307,6 +363,32 @@ fn call_tool(name: &str, args: &Map<String, Value>) -> Result<Value, String> {
                     } else {
                         Err("请提供 target 或 customPath".into())
                     }
+                }
+                other => Err(format!("不支持的 action：{other}")),
+            }
+        }
+        "fusion_zed_sync" => {
+            let action = args
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or("status");
+            let exe = args
+                .get("exe")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|path| !path.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(connectors::current_exe_string);
+            match action {
+                "status" => Ok(zed::status()),
+                "preview" => zed::preview(&exe),
+                "apply" => zed::apply(&exe),
+                "set-role" => {
+                    let role = args.get("role").and_then(Value::as_str).unwrap_or("");
+                    let provider = args.get("provider").and_then(Value::as_str).unwrap_or("");
+                    let model = args.get("model").and_then(Value::as_str).unwrap_or("");
+                    let effort = args.get("effort").and_then(Value::as_str);
+                    zed::save_role(role, provider, model, effort)
                 }
                 other => Err(format!("不支持的 action：{other}")),
             }
@@ -483,7 +565,10 @@ mod tests {
             "fusion_connect",
             "fusion_open_console",
         ] {
-            assert!(tools.iter().any(|t| t["name"] == expected), "missing {expected}");
+            assert!(
+                tools.iter().any(|t| t["name"] == expected),
+                "missing {expected}"
+            );
         }
     }
 

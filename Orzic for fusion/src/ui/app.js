@@ -36,7 +36,7 @@ document.addEventListener('keydown', (event) => {
   if (!open) return;
   event.preventDefault();
   open.classList.remove('open');
-  open.querySelector('.mp-trigger')?.focus();
+  open.querySelector('.mp-trigger')?.focus({ preventScroll: true });
 });
 
 let oc = { status: null, draft: null, baseline: '', session: null, models: [] };
@@ -116,6 +116,7 @@ function showPanel(id) {
   document.querySelectorAll('.panel').forEach((el) => {
     el.classList.toggle('active', el.id === id);
   });
+  document.querySelector('.app-scroll').scrollTop = 0;
 }
 
 function showAgentsList(focusId = currentAgent) {
@@ -124,7 +125,7 @@ function showAgentsList(focusId = currentAgent) {
   showPanel('tab-agents');
   const row = focusId ? document.querySelector(`[data-agent-view="${focusId}"]`) : null;
   if (row) row.focus();
-  else $('agents-title').focus();
+  else $('agents-title').focus({ preventScroll: true });
 }
 
 function openAgent(id) {
@@ -136,17 +137,23 @@ function openAgent(id) {
   showPanel(panelId);
   if (panelId === 'tab-agent') {
     $('agent-title').textContent = target.label;
-    $('agent-subtitle').textContent = `${target.kind} · 仅支持 MCP 注册；Fusion 不管理它的角色模型或受控会话。`;
+    const caps = target.capabilities || [];
+    $('agent-subtitle').textContent = caps.length
+      ? `${target.kind} · ${caps.join(' / ')}`
+      : `${target.kind} · 仅支持 MCP 注册；Fusion 不管理它的角色模型或受控会话。`;
+    const rolesSlot = $('agent-roles');
+    if (rolesSlot) rolesSlot.innerHTML = '';
+    if (id === 'zed') loadZed(false);
     renderMcp('agent-mcp', id);
     renderMemory('agent-memory', id);
     loadMemory();
-    $('agent-title').focus();
+    $('agent-title').focus({ preventScroll: true });
     return;
   }
   renderMcp(DETAIL_SLOTS[id], id);
   renderMemory(MEMORY_SLOTS[id], id);
   loadMemory();
-  $(`${id === 'omp' ? 'omp' : id === 'opencode' ? 'oc' : 'cx'}-title`).focus();
+  $(`${id === 'omp' ? 'omp' : id === 'opencode' ? 'oc' : 'cx'}-title`).focus({ preventScroll: true });
   if (id === 'omp' && !app.omp) loadState();
   if (id === 'opencode' && !oc.status) loadOpenCode(false);
   if (id === 'codex' && !cx.status) loadCodex(false);
@@ -158,6 +165,18 @@ $('tabs').addEventListener('click', (event) => {
   currentAgent = '';
   setNav(tab.dataset.tab);
   showPanel(`tab-${tab.dataset.tab}`);
+});
+
+document.querySelectorAll('.detail-nav').forEach((nav) => {
+  nav.addEventListener('click', (event) => {
+    const selected = event.target.closest('button[aria-controls]');
+    if (!selected) return;
+    for (const button of nav.querySelectorAll('button[aria-controls]')) {
+      const active = button === selected;
+      button.setAttribute('aria-pressed', String(active));
+      $(button.getAttribute('aria-controls')).hidden = !active;
+    }
+  });
 });
 
 document.addEventListener('click', (event) => {
@@ -185,14 +204,24 @@ document.addEventListener('click', (event) => {
     toggleTarget(toggle.dataset.toggle, toggle.dataset.enable === '1');
     return;
   }
+  if (event.target.closest('[data-zed-refresh]')) {
+    loadZed(true);
+    return;
+  }
+  const zedSave = event.target.closest('[data-zed-save]');
+  if (zedSave) {
+    saveZedRole(zedSave);
+    return;
+  }
   const remove = event.target.closest('[data-remove]');
   if (remove) removeCustom(remove.dataset.remove);
 });
 
 // ── Native window chrome ───────────────────────────────────────────────────
 
-const topbar = document.querySelector('.topbar');
-if (topbar) {
+if (new URLSearchParams(location.search).get('frame') === 'native') {
+  document.querySelector('.win-controls').classList.remove('hidden');
+  const topbar = document.querySelector('.topbar');
   const interactive = (target) =>
     target.closest('button, a, input, textarea, select, .pill');
   topbar.addEventListener('pointerdown', (event) => {
@@ -207,8 +236,52 @@ if (topbar) {
 
 // ── Model picker ────────────────────────────────────────────────────────────
 
+const appScroll = document.querySelector('.app-scroll');
+const pickerGap = 6;
+
+function positionModelPicker(host) {
+  const panel = host.querySelector('.mp-pop');
+  const list = panel.querySelector('.mp-list');
+  const bounds = appScroll.getBoundingClientRect();
+  const anchor = host.getBoundingClientRect();
+  if (anchor.bottom <= bounds.top || anchor.top >= bounds.bottom) {
+    host.classList.remove('open');
+    return;
+  }
+  const above = anchor.top - bounds.top - pickerGap;
+  const below = bounds.bottom - anchor.bottom - pickerGap;
+  const chrome = panel.offsetHeight - list.offsetHeight;
+  const height = chrome + Math.min(300, list.scrollHeight);
+  const opensAbove = below < height && above > below;
+  host.classList.toggle('opens-above', opensAbove);
+  panel.style.setProperty('--mp-list-limit', `${Math.max(0, Math.floor((opensAbove ? above : below) - chrome))}px`);
+}
+
+function focusModelSearch(host, search) {
+  const bounds = appScroll.getBoundingClientRect();
+  const anchor = host.getBoundingClientRect();
+  if (Math.max(anchor.top - bounds.top, bounds.bottom - anchor.bottom) < 120) {
+    host.scrollIntoView({ block: 'center' });
+  }
+  positionModelPicker(host);
+  search.focus({ preventScroll: true });
+}
+
+function repositionOpenModelPicker() {
+  const host = document.querySelector('.panel.active .mp.open');
+  if (host) positionModelPicker(host);
+}
+
+appScroll.addEventListener('scroll', repositionOpenModelPicker, { passive: true });
+window.addEventListener('resize', repositionOpenModelPicker);
+
 document.addEventListener('click', () => {
   for (const picker of pickers.values()) picker.close();
+});
+
+document.addEventListener('change', (event) => {
+  const modelSelect = event.target.closest('[data-zed-model]');
+  if (modelSelect) fillZedEfforts(modelSelect.closest('[data-zed-role]'));
 });
 
 function setRoleModel(role, selector) {
@@ -310,7 +383,7 @@ function mountPicker(host, role) {
       host.classList.add('open');
       searchEl.value = '';
       picker.renderList('');
-      setTimeout(() => searchEl.focus(), 0);
+      focusModelSearch(host, searchEl);
     },
     close() {
       host.classList.remove('open');
@@ -322,7 +395,10 @@ function mountPicker(host, role) {
     if (host.classList.contains('open')) picker.close();
     else picker.open();
   });
-  searchEl.addEventListener('input', () => picker.renderList(searchEl.value));
+  searchEl.addEventListener('input', () => {
+    picker.renderList(searchEl.value);
+    positionModelPicker(host);
+  });
   host.addEventListener('click', (event) => event.stopPropagation());
 
   pickers.set(role, picker);
@@ -399,7 +475,7 @@ const DEPARTMENTS = [
     step: '02',
     title: '执行部',
     subtitle: 'PLAN.md 写入后按计划改代码',
-    roles: ['default', 'smol'],
+    roles: ['default', 'smol', 'autosave'],
   },
   {
     id: 'review',
@@ -434,15 +510,15 @@ function buildRoleCard(role) {
   return card;
 }
 
-function buildDepartment(dept, roles) {
-  const section = document.createElement('section');
+function buildDepartment(dept, roles, open) {
+  const section = document.createElement('details');
   section.className = 'department';
   section.dataset.dept = dept.id;
+  section.open = open;
   section.innerHTML = `
-    <div class="dept-head">
-      <div class="dept-title"><span class="dept-step">${esc(dept.step)}</span>${esc(dept.title)}</div>
-      <div class="dept-sub">${esc(dept.subtitle)}</div>
-    </div>
+    <summary class="dept-head" title="${esc(dept.subtitle)}">
+      <span class="dept-title"><span class="dept-step" aria-hidden="true">${esc(dept.step)}</span>${esc(dept.title)}</span>
+    </summary>
     <div class="dept-roles"></div>`;
   const grid = section.querySelector('.dept-roles');
   for (const role of roles) grid.appendChild(buildRoleCard(role));
@@ -622,6 +698,7 @@ async function runAcceptance() {
 
 function renderRoles() {
   const host = $('departments');
+  const expanded = new Set([...host.querySelectorAll('.department[open]')].map((section) => section.dataset.dept));
   host.innerHTML = '';
   pickers.clear();
   roleNodes.clear();
@@ -631,7 +708,7 @@ function renderRoles() {
   for (const dept of DEPARTMENTS) {
     const roles = dept.roles.map((name) => byRole.get(name)).filter(Boolean);
     for (const role of roles) used.add(role.role);
-    if (roles.length) host.appendChild(buildDepartment(dept, roles));
+    if (roles.length) host.appendChild(buildDepartment(dept, roles, expanded.has(dept.id)));
   }
 
   const extras = app.omp.roles.filter((role) => !used.has(role.role));
@@ -644,7 +721,8 @@ function renderRoles() {
           title: '自定义角色',
           subtitle: 'OMP 中已有的其他模型角色，原样保留',
         },
-        extras
+        extras,
+        expanded.has('custom')
       )
     );
   }
@@ -752,6 +830,7 @@ function renderMcp(slotId, targetId) {
     return;
   }
   const disabled = !target.detected && !target.custom ? 'disabled' : '';
+  const showConfig = slot.querySelector('details')?.open && slot.querySelector('[data-toggle]')?.dataset.toggle === targetId;
   slot.innerHTML = `
     <div class="card mcp-card">
       <div class="card-head">
@@ -761,11 +840,14 @@ function renderMcp(slotId, targetId) {
         </div>
         ${statusPill(target)}
       </div>
-      <div class="kv">
-        ${kvRow('配置文件', target.configPath || '')}
-        ${kvRow('配置格式', target.format || '')}
-        ${target.error ? kvRow('错误', target.error, 'err') : ''}
-      </div>
+      ${target.error ? `<div class="kv">${kvRow('错误', target.error, 'err')}</div>` : ''}
+      <details class="disclosure"${showConfig ? ' open' : ''}>
+        <summary>配置文件与格式</summary>
+        <div class="kv">
+          ${kvRow('配置文件', target.configPath || '')}
+          ${kvRow('配置格式', target.format || '')}
+        </div>
+      </details>
       <div class="row-end">
         ${target.custom ? `<button class="btn ghost small" data-remove="${esc(target.id)}">移除记录</button>` : ''}
         <button class="btn small ${target.connected ? 'danger' : 'primary'}"
@@ -774,6 +856,134 @@ function renderMcp(slotId, targetId) {
         </button>
       </div>
     </div>`;
+}
+
+// ── Zed role cards ───────────────────────────────────────────────────────────
+
+const zedState = { data: null, busy: false };
+const DEFAULT_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+
+function zedEfforts(provider, model) {
+  const entry = (zedState.data?.models || []).find(
+    (item) => item.provider === provider && item.model === model,
+  );
+  return entry && entry.efforts && entry.efforts.length ? entry.efforts : DEFAULT_EFFORTS;
+}
+
+function fillZedEfforts(node) {
+  if (!node) return;
+  const raw = node.querySelector('[data-zed-model]')?.value || '';
+  const [provider, model] = raw ? raw.split('|') : ['', ''];
+  const select = node.querySelector('[data-zed-effort]');
+  if (!select) return;
+  const levels = raw ? zedEfforts(provider, model) : DEFAULT_EFFORTS;
+  const previous = select.value;
+  select.innerHTML = ['auto', ...levels]
+    .map((level) => `<option value="${esc(level)}">${level === 'auto' ? '跟随模型默认' : esc(level)}</option>`)
+    .join('');
+  select.value = levels.includes(previous) || previous === 'auto' ? previous : 'auto';
+}
+
+async function loadZed(force = false) {
+  const slot = $('agent-roles');
+  if (!slot) return;
+  if (!zedState.data) slot.innerHTML = '<div class="card"><div class="muted">正在读取 Zed 角色卡…</div></div>';
+  try {
+    zedState.data = await api(`/api/zed/status${force ? '?force=1' : ''}`);
+  } catch (err) {
+    slot.innerHTML = `<div class="card"><div class="muted">读取 Zed 配置失败：${esc(err.message || err)}</div></div>`;
+    return;
+  }
+  renderZedRoles();
+}
+
+function renderZedRoles() {
+  const slot = $('agent-roles');
+  if (!slot || !zedState.data) return;
+  const data = zedState.data;
+  const modelOptions = (data.models || [])
+    .map((item) => `<option value="${esc(`${item.provider}|${item.model}`)}">${esc(`${item.provider} / ${item.model}`)}</option>`)
+    .join('');
+
+  const rows = (data.roles || [])
+    .map((role) => {
+      const model = role.model || {};
+      const selected = model.provider && model.model ? `${model.provider}|${model.model}` : '';
+      const levels = selected ? zedEfforts(model.provider, model.model) : DEFAULT_EFFORTS;
+      const effort = model.effort || 'auto';
+      const effortOptions = ['auto', ...levels]
+        .map((level) => `<option value="${esc(level)}" ${level === effort ? 'selected' : ''}>${level === 'auto' ? '跟随模型默认' : esc(level)}</option>`)
+        .join('');
+      const state = selected
+        ? ''
+        : '<span class="pill warn">未设模型</span>';
+      return `
+        <div class="zed-role" data-zed-role="${esc(role.role)}">
+          <div class="zed-role-head">
+            <strong>${esc(role.label)}</strong>
+            ${role.readOnly ? '<span class="pill muted-pill">只读</span>' : ''}
+            ${state}
+            <span class="zed-role-id">${esc(role.profileId)}</span>
+          </div>
+          <div class="muted zed-role-omp">OMP：${esc(role.ompSelector || '未配置')}</div>
+          <div class="zed-role-controls">
+            <label class="field-inline"><span>模型</span>
+              <select data-zed-model>
+                <option value="">（跟随线程默认）</option>
+                ${modelOptions}
+              </select>
+            </label>
+            <label class="field-inline"><span>思考强度</span>
+              <select data-zed-effort>${effortOptions}</select>
+            </label>
+            <button class="btn small primary" data-zed-save>保存</button>
+          </div>
+        </div>`;
+    })
+    .join('');
+
+  slot.innerHTML = `
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <div class="card-title">角色卡</div>
+          <div class="muted">写入 <code>${esc(data.settingsPath)}</code> 的 <code>agent.profiles.fusion-*</code>；只读卡片在 Zed 里禁用写工具。模型列表来自 Zed 已配置的 provider。</div>
+        </div>
+        <button class="btn ghost small" data-zed-refresh>刷新</button>
+      </div>
+      <div class="zed-roles">${rows}</div>
+    </div>`;
+
+  slot.querySelectorAll('[data-zed-role]').forEach((node) => {
+    const role = (data.roles || []).find((item) => item.role === node.dataset.zedRole);
+    const model = role?.model || {};
+    const select = node.querySelector('[data-zed-model]');
+    if (select && model.provider && model.model) select.value = `${model.provider}|${model.model}`;
+  });
+}
+
+async function saveZedRole(button) {
+  const node = button.closest('[data-zed-role]');
+  if (!node) return;
+  const role = node.dataset.zedRole;
+  const raw = node.querySelector('[data-zed-model]')?.value || '';
+  const effort = node.querySelector('[data-zed-effort]')?.value || 'auto';
+  const [provider, model] = raw ? raw.split('|') : ['', ''];
+  button.disabled = true;
+  try {
+    zedState.data = await api('/api/zed/role', {
+      role,
+      provider,
+      model,
+      effort: effort === 'auto' ? '' : effort,
+    });
+    renderZedRoles();
+    showToast(model ? '已写入 Zed 角色卡' : '已清空该卡片的模型');
+  } catch (err) {
+    showToast(`保存失败：${err.message || err}`, true);
+  } finally {
+    button.disabled = false;
+  }
 }
 
 function renderActiveMcp() {
@@ -803,6 +1013,9 @@ function renderMemory(slotId, agentId) {
   const target = memoryTarget(agentId);
   const samples = agentSamples(agentId);
   const warned = samples.some((sample) => sample.alerted);
+  const status = $(`${slotId}-state`);
+  status.textContent = warned ? '超过预警' : samples.length ? '正常' : '未观测';
+  status.className = warned ? 'pill err' : samples.length ? 'pill ok' : 'pill';
   const threshold = memoryState.thresholdBytes
     ? formatBytes(memoryState.thresholdBytes)
     : '1.75 GB';
@@ -833,7 +1046,6 @@ function renderMemory(slotId, agentId) {
           <div class="card-title">会话资源</div>
           <div class="muted">本机进程常驻内存（RSS / Windows Working Set）· 预警 ${threshold} · 每 5 秒刷新</div>
         </div>
-        ${samples.length ? `<span class="pill ${warned ? 'err' : 'ok'}">${warned ? '超过预警' : '正常'}</span>` : '<span class="pill">未观测</span>'}
       </div>
       ${samples.length ? `<div class="memory-samples">${blocks}</div>` : `<div class="muted">${empty}</div>`}
       ${warned ? '<div class="memory-alert">已超过预警线：先整理进度再开新对话（/new，旧会话保留）；新对话不保证释放进程内存，也不会上报服务器端模型的上下文用量。</div>' : ''}
@@ -1173,7 +1385,7 @@ function mountOcPicker(host, role) {
       host.classList.add('open');
       searchEl.value = '';
       picker.renderList('');
-      setTimeout(() => searchEl.focus(), 0);
+      focusModelSearch(host, searchEl);
     },
     close() {
       host.classList.remove('open');
@@ -1185,7 +1397,10 @@ function mountOcPicker(host, role) {
     if (host.classList.contains('open')) picker.close();
     else picker.open();
   });
-  searchEl.addEventListener('input', () => picker.renderList(searchEl.value));
+  searchEl.addEventListener('input', () => {
+    picker.renderList(searchEl.value);
+    positionModelPicker(host);
+  });
   host.addEventListener('click', (event) => event.stopPropagation());
   ocPickers.set(role, picker);
   picker.renderValue();
@@ -1260,6 +1475,37 @@ function renderOcReview() {
     ${findings.length ? `<ul class="review-findings">${findings.slice(0, 20).map((finding) => `<li><b>${esc(finding.severity || 'info')}</b> ${esc(finding.file || '')}${finding.line ? `:${finding.line}` : ''} — ${esc(finding.message || '')}</li>`).join('')}</ul>` : ''}`;
 }
 
+function renderSessionOutput(id, text, empty) {
+  const output = $(id);
+  const value = text || empty;
+  if (output.textContent === value) return;
+  output.textContent = value;
+  output.parentElement.open = Boolean(text);
+}
+
+function setSessionError(id, message = '') {
+  const error = $(id);
+  error.textContent = message;
+  error.hidden = !message;
+}
+
+function updateRoleDraft(state, roles, option, previousBaseline) {
+  const previous = state.draft?.roles;
+  const saved = previousBaseline ? JSON.parse(previousBaseline).roles : {};
+  const next = { roles: {} };
+  for (const role of roles) {
+    next.roles[role.role] = { model: role.model || '', [option]: role[option] || '' };
+  }
+  state.baseline = JSON.stringify(next);
+  for (const [role, values] of Object.entries(next.roles)) {
+    if (!previous?.[role] || !saved[role]) continue;
+    for (const field of ['model', option]) {
+      if (previous[role][field] !== saved[role][field]) values[field] = previous[role][field];
+    }
+  }
+  state.draft = next;
+}
+
 function renderOcSession() {
   const session = oc.session;
   const phase = session?.phase || '';
@@ -1268,8 +1514,8 @@ function renderOcSession() {
     pill.textContent = phase === 'planned' ? '待确认' : phase === 'executed' ? '已执行' : '未开始';
     pill.className = `pill ${phase === 'planned' ? 'warn' : phase === 'executed' ? 'ok' : ''}`;
   }
-  $('oc-plan-output').textContent = session?.plan || '尚未开始';
-  $('oc-exec-output').textContent = session?.execution || '尚未执行';
+  renderSessionOutput('oc-plan-output', session?.plan, '尚未开始');
+  renderSessionOutput('oc-exec-output', session?.execution, '尚未执行');
   if (session?.task && !$('oc-task').value) $('oc-task').value = session.task;
   const cwd = ($('oc-cwd').value || ocCwd).trim();
   const task = $('oc-task').value.trim();
@@ -1277,13 +1523,15 @@ function renderOcSession() {
   $('oc-execute').disabled = ocBusy || !session || session.phase !== 'planned';
   $('oc-review').disabled = ocBusy || !session || session.phase !== 'executed';
   $('oc-reset-session').disabled = ocBusy || !session;
-  $('oc-session-status').textContent = session
-    ? `会话 ${session.id} · 规划 ${session.planModel || '—'}${session.planVariant ? `#${session.planVariant}` : ''}${session.executionModel ? ` · 执行 ${session.executionModel}${session.executionVariant ? `#${session.executionVariant}` : ''}` : ''}`
-    : '填写工作区与任务后开始规划；规划确认前不会进入执行。';
+  if (!ocBusy) {
+    $('oc-session-status').textContent = session
+      ? `会话 ${session.id} · 规划 ${session.planModel || '—'}${session.planVariant ? `#${session.planVariant}` : ''}${session.executionModel ? ` · 执行 ${session.executionModel}${session.executionVariant ? `#${session.executionVariant}` : ''}` : ''}`
+      : '填写工作区与任务后开始规划；规划确认前不会进入执行。';
+  }
   renderOcReview();
 }
 
-function applyOcStatus(status) {
+function applyOcStatus(status, previousBaseline = oc.baseline) {
   oc.status = status;
   oc.models = status.models || [];
   oc.session = status.session || null;
@@ -1293,11 +1541,7 @@ function applyOcStatus(status) {
   }
   const cwdInput = $('oc-cwd');
   if (cwdInput && !cwdInput.value) cwdInput.value = ocCwd;
-  oc.draft = { roles: {} };
-  for (const role of status.roles || []) {
-    oc.draft.roles[role.role] = { model: role.model || '', variant: role.variant || '' };
-  }
-  oc.baseline = JSON.stringify(oc.draft);
+  updateRoleDraft(oc, status.roles || [], 'variant', previousBaseline);
   renderOcEnv();
   renderOcRoles();
   renderOcSession();
@@ -1321,13 +1565,14 @@ async function loadOpenCode(force = false) {
 
 async function saveOpenCode() {
   if (!oc.draft) return;
+  const submitted = JSON.stringify(oc.draft);
   $('oc-save').disabled = true;
   try {
     const status = await api('/api/opencode/save', {
       cwd: ($('oc-cwd').value || ocCwd).trim(),
       roles: oc.draft.roles,
     });
-    applyOcStatus(status);
+    applyOcStatus(status, submitted);
     showToast('OpenCode 角色模型已保存');
   } catch (error) {
     showToast(error.message, true);
@@ -1343,6 +1588,7 @@ async function runOcSession(action, extra = {}) {
     return;
   }
   ocBusy = true;
+  setSessionError('oc-session-error');
   renderOcSession();
   $('oc-session-status').textContent =
     action === 'plan'
@@ -1366,6 +1612,7 @@ async function runOcSession(action, extra = {}) {
             : '会话已清除'
     );
   } catch (error) {
+    setSessionError('oc-session-error', error.message);
     showToast(error.message, true);
   } finally {
     ocBusy = false;
@@ -1606,7 +1853,7 @@ function mountCxPicker(host, role) {
       host.classList.add('open');
       searchEl.value = '';
       picker.renderList('');
-      setTimeout(() => searchEl.focus(), 0);
+      focusModelSearch(host, searchEl);
     },
     close() {
       host.classList.remove('open');
@@ -1618,7 +1865,10 @@ function mountCxPicker(host, role) {
     if (host.classList.contains('open')) picker.close();
     else picker.open();
   });
-  searchEl.addEventListener('input', () => picker.renderList(searchEl.value));
+  searchEl.addEventListener('input', () => {
+    picker.renderList(searchEl.value);
+    positionModelPicker(host);
+  });
   host.addEventListener('click', (event) => event.stopPropagation());
   cxPickers.set(role, picker);
   picker.renderValue();
@@ -1707,8 +1957,8 @@ function renderCxSession() {
     pill.textContent = phase === 'planned' ? '待确认' : phase === 'executed' ? '已执行' : '未开始';
     pill.className = `pill ${phase === 'planned' ? 'warn' : phase === 'executed' ? 'ok' : ''}`;
   }
-  $('cx-plan-output').textContent = session?.plan || '尚未开始';
-  $('cx-exec-output').textContent = session?.execution || '尚未执行';
+  renderSessionOutput('cx-plan-output', session?.plan, '尚未开始');
+  renderSessionOutput('cx-exec-output', session?.execution, '尚未执行');
   if (session?.task && !$('cx-task').value) $('cx-task').value = session.task;
   const cwd = ($('cx-cwd').value || cxCwd).trim();
   const task = $('cx-task').value.trim();
@@ -1726,13 +1976,15 @@ function renderCxSession() {
     session?.planRerouted ? `规划重路由 ${session.planRerouted}` : '',
     session?.executionRerouted ? `执行重路由 ${session.executionRerouted}` : '',
   ].filter(Boolean).join(' · ');
-  $('cx-session-status').textContent = session
-    ? `会话 ${session.id} · ${planMeta}${execMeta ? ` · ${execMeta}` : ''}${rerouteMeta ? ` · ${rerouteMeta}` : ''}`
-    : '填写工作区与任务后开始规划；规划确认前不会进入执行。';
+  if (!cxBusy) {
+    $('cx-session-status').textContent = session
+      ? `会话 ${session.id} · ${planMeta}${execMeta ? ` · ${execMeta}` : ''}${rerouteMeta ? ` · ${rerouteMeta}` : ''}`
+      : '填写工作区与任务后开始规划；规划确认前不会进入执行。';
+  }
   renderCxReview();
 }
 
-function applyCxStatus(status) {
+function applyCxStatus(status, previousBaseline = cx.baseline) {
   cx.status = status;
   cx.models = status.models || [];
   cx.session = status.session || null;
@@ -1742,11 +1994,7 @@ function applyCxStatus(status) {
   }
   const cwdInput = $('cx-cwd');
   if (cwdInput && !cwdInput.value) cwdInput.value = cxCwd;
-  cx.draft = { roles: {} };
-  for (const role of status.roles || []) {
-    cx.draft.roles[role.role] = { model: role.model || '', effort: role.effort || '' };
-  }
-  cx.baseline = JSON.stringify(cx.draft);
+  updateRoleDraft(cx, status.roles || [], 'effort', previousBaseline);
   renderCxEnv();
   renderCxRoles();
   renderCxSession();
@@ -1770,13 +2018,14 @@ async function loadCodex(force = false) {
 
 async function saveCodex() {
   if (!cx.draft) return;
+  const submitted = JSON.stringify(cx.draft);
   $('cx-save').disabled = true;
   try {
     const status = await api('/api/codex/save', {
       cwd: ($('cx-cwd').value || cxCwd).trim(),
       roles: cx.draft.roles,
     });
-    applyCxStatus(status);
+    applyCxStatus(status, submitted);
     showToast('Codex 角色模型已保存');
   } catch (error) {
     showToast(error.message, true);
@@ -1792,6 +2041,7 @@ async function runCxSession(action, extra = {}) {
     return;
   }
   cxBusy = true;
+  setSessionError('cx-session-error');
   renderCxSession();
   $('cx-session-status').textContent =
     action === 'plan'
@@ -1815,6 +2065,7 @@ async function runCxSession(action, extra = {}) {
             : '会话已清除'
     );
   } catch (error) {
+    setSessionError('cx-session-error', error.message);
     showToast(error.message, true);
   } finally {
     cxBusy = false;
@@ -1939,7 +2190,102 @@ function renderOmpEnv(omp) {
   } else {
     errorCard.classList.add('hidden');
   }
+
+  if (!ompZh.data && !ompZh.loading && !ompZh.busy) loadOmpZh();
 }
+
+// ── OMP interface localization ────────────────────────────────────────────
+
+const ompZh = { data: null, error: '', busy: false, loading: false };
+
+function renderOmpZh() {
+  const pill = $('omp-zh-pill');
+  const message = $('omp-zh-msg');
+  const button = $('btn-omp-zh');
+  const details = $('omp-zh-gaps');
+  details.hidden = true;
+
+  if (ompZh.busy) {
+    pill.textContent = '应用中…';
+    pill.className = 'pill muted-pill';
+    message.textContent = '正在应用汉化补丁…';
+    message.className = 'hint';
+    button.disabled = true;
+    return;
+  }
+
+  button.disabled = ompZh.loading;
+  const data = ompZh.data;
+  const counts = data?.strict;
+  const settings = data?.settings;
+  const unmatched = [...(data?.unmatched || []), ...(settings?.unmatched || [])];
+  const partial = settings?.partial || [];
+  const full = counts && settings && counts.strict === counts.strictTotal &&
+    counts.soft === counts.softTotal && settings.translated === settings.total && !unmatched.length;
+  if (ompZh.loading) {
+    pill.textContent = '检测中…';
+    pill.className = 'pill muted-pill';
+  } else if (ompZh.error) {
+    pill.textContent = '待处理';
+    pill.className = 'pill err';
+  } else {
+    pill.textContent = full ? (partial.length ? '部分选项保留原文' : '已汉化') :
+      data?.pending ? '待恢复' : '部分汉化';
+    pill.className = `pill ${full ? 'ok' : 'err'}`;
+  }
+
+  if (ompZh.error) {
+    message.textContent = ompZh.error;
+    message.className = 'hint zh-bad';
+    return;
+  }
+  if (!counts || !settings) {
+    message.textContent = '正在读取补丁状态…';
+    message.className = 'hint';
+    return;
+  }
+  message.textContent = `顾问卡片 ${counts.strict}/${counts.strictTotal} · 命令与状态 ${counts.soft}/${counts.softTotal} · 设置 ${settings.translated}/${settings.total}` +
+    (unmatched.length ? ` · ${unmatched.length} 条未匹配` : '') +
+    (partial.length ? ` · ${partial.length} 项含原文选项` : '');
+  details.hidden = !unmatched.length && !partial.length;
+  $('omp-zh-unmatched').textContent = unmatched.length ? `未匹配：${unmatched.join('、')}` : '';
+  $('omp-zh-partial').textContent = partial.length ? `包含原文名称或动态选项：${partial.join('、')}` : '';
+  message.className = 'hint';
+}
+
+async function loadOmpZh() {
+  if (ompZh.loading || ompZh.busy) return;
+  ompZh.loading = true;
+  renderOmpZh();
+  try {
+    ompZh.data = await api('/api/omp/advisor-zh');
+    const result = ompZh.data;
+    ompZh.error = !result.strict ? result.message || '无法读取汉化状态' : '';
+  } catch (error) {
+    ompZh.error = error.message;
+  } finally {
+    ompZh.loading = false;
+    renderOmpZh();
+  }
+}
+
+$('btn-omp-zh').addEventListener('click', async () => {
+  if (ompZh.busy) return;
+  ompZh.busy = true;
+  ompZh.error = '';
+  renderOmpZh();
+  try {
+    const result = await api('/api/omp/advisor-zh', {});
+    ompZh.data = result;
+    if (result.ok) showToast(result.message || '已恢复 OMP 汉化');
+    else ompZh.error = result.message || '应用失败';
+  } catch (error) {
+    ompZh.error = error.message;
+  } finally {
+    ompZh.busy = false;
+    renderOmpZh();
+  }
+});
 
 function applyExtras(state) {
   if (state.acceptance) {
@@ -2000,7 +2346,7 @@ function fetchOmpFast(force = false) {
 async function loadState(force = false) {
   lastSavedAt = '';
   try {
-    applyState(await fetchOmpFast(force));
+    applyState(await fetchOmpFast(force), { merge: Boolean(app.omp) });
   } catch (error) {
     ompPrefetch = null;
     showToast(`加载失败：${error.message}`, true);
