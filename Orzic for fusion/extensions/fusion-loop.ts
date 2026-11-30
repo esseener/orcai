@@ -10,7 +10,7 @@ import type { ChildProcess } from 'node:child_process'
 import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { delimiter, join, resolve } from 'node:path'
 
 const PLAN_PROMPT = [
   'Orzic Fusion 规划阶段（本轮只读）：',
@@ -178,6 +178,7 @@ type RouteDecision = {
   effectiveThinking?: string | null
   fallback?: boolean
   error?: string
+  slow?: RouteDecision
 }
 
 type PiEvent = {
@@ -263,7 +264,11 @@ type Pi = {
 }
 
 function agentRoot(): string {
-  return process.env.ORZIC_AGENT_DIR || process.env.PI_CODING_AGENT_DIR || join(homedir(), '.omp', 'agent')
+  if (process.env.ORZIC_AGENT_DIR) return process.env.ORZIC_AGENT_DIR
+  const root = join(homedir(), process.env.PI_CONFIG_DIR || '.omp')
+  const profile = (process.env.OMP_PROFILE ?? process.env.PI_PROFILE)?.trim()
+  if (profile && profile !== 'default') return join(root, 'profiles', profile, 'agent')
+  return process.env.PI_CODING_AGENT_DIR || join(root, 'agent')
 }
 
 function installedExe(): string {
@@ -379,14 +384,29 @@ function asDecision(value: unknown): RouteDecision {
       : null,
     fallback: 'fallback' in value && value.fallback === true,
     error: 'error' in value && typeof value.error === 'string' ? value.error : undefined,
+    slow: 'slow' in value && value.slow ? asDecision(value.slow) : undefined,
   }
+}
+
+function routingConfigFiles(): string | undefined {
+  const files = process.env.PI_CONFIG_FILES ? [process.env.PI_CONFIG_FILES] : []
+  const args = process.argv.slice(2)
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]
+    if (arg === '--') break
+    if (arg === '--config' && index + 1 < args.length) files.push(args[++index])
+    else if (arg.startsWith('--config=')) files.push(arg.slice('--config='.length))
+  }
+  return files.length ? files.join(delimiter) : undefined
 }
 
 function callRoute(args: string[], input: string): Promise<RouteDecision> {
   const { promise, resolve, reject } = Promise.withResolvers<RouteDecision>()
+  const configFiles = routingConfigFiles()
   const child = execFile(EXE, ['route', ...args, '--json'], {
     encoding: 'utf8',
     windowsHide: true,
+    ...(configFiles ? { env: { ...process.env, PI_CONFIG_FILES: configFiles } } : {}),
     timeout: 15000,
   }, (error, out) => {
     if (error) return reject(error)
@@ -515,27 +535,6 @@ async function useModel(pi: Pi, ctx: PiContext, decision: RouteDecision, require
   return true
 }
 
-function slowDecision(ctx: PiContext): RouteDecision | null {
-  try {
-    const state = JSON.parse(readFileSync(join(agentRoot(), 'orzic-fusion-route.json'), 'utf8')) as {
-      roles?: Record<string, unknown>
-      defaultThinkingLevel?: unknown
-    }
-    const selector = state.roles?.slow
-    if (typeof selector !== 'string' || !selector.trim()) return null
-    const models = ctx.modelRegistry?.getAvailable?.() ?? []
-    const exact = splitSelector(selector, null)
-    const exactModel = exact && models.some(model => model.provider === exact.provider && model.id === exact.id)
-    const suffix = exactModel ? null : selector.match(/:(off|minimal|low|medium|high|xhigh|max|auto)$/i)?.[1]?.toLowerCase() ?? null
-    return {
-      selector,
-      thinking: suffix,
-      effectiveThinking: suffix ?? (typeof state.defaultThinkingLevel === 'string' ? state.defaultThinkingLevel : null),
-    }
-  } catch {
-    return null
-  }
-}
 
 function deepOverride(prompt: string): 'deep' | 'disabled' | null {
   if (/(?:不要|不用|无需|不必|别|禁止|关闭|不需要|不使用|不启用|不进入).{0,6}深思/.test(prompt)) return 'disabled'
@@ -715,8 +714,9 @@ export default function (pi: Pi): void {
     const id = sessionId(ctx)
     if (deepStates.get(id) === 'disabled') return false
     if (deepStates.get(id) === 'deep') return true
-    const decision = slowDecision(ctx)
     const token = turnTokens.get(id) ?? 0
+    const decision = await routeFor(id, token, ['--event', 'slow', '--session', id, '--cwd', ctx.cwd ?? process.cwd()], '')
+      .catch(() => undefined)
     if (!decision || !await switchModel(ctx, id, token, decision, true)) {
       if (turnTokens.get(id) !== token) return false
       ctx.ui?.notify?.('Fusion：深思模型未配置或不可用，请检查当前模型和思考档位。', 'warning')
@@ -1010,7 +1010,7 @@ export default function (pi: Pi): void {
         const decision = await routeFor(id, state.token, ['--session', id, '--cwd', ctx.cwd ?? process.cwd()], '/plan')
         if (turnTokens.get(id) !== state.token || leaders.get(id) !== state) return
         if (decision.error || decision.mode !== 'plan' || (state.role === 'plan' && decision.fallback)) throw new Error(decision.error || '规划模型未配置或不可用')
-        const planner = state.role === 'slow' ? slowDecision(ctx) : decision
+        const planner = state.role === 'slow' ? decision.slow : decision
         if (!planner || !await switchModel(ctx, id, state.token, planner, state.role === 'slow')) throw new Error('规划模型未配置或不可用')
         if (state.role === 'slow') deepStates.set(id, 'deep')
         if (turnTokens.get(id) !== state.token || leaders.get(id) !== state) return
@@ -1050,7 +1050,7 @@ export default function (pi: Pi): void {
         try {
           const decision = await routeFor(id, state.token, ['--session', id, '--cwd', ctx.cwd ?? process.cwd()], '/plan')
           if (turnTokens.get(id) !== state.token || leaders.get(id) !== state) return
-          const planner = state.role === 'slow' ? slowDecision(ctx) : decision
+          const planner = state.role === 'slow' ? decision.slow : decision
           if (decision.error || decision.mode !== 'plan' || (state.role === 'plan' && decision.fallback) || !planner || !await switchModel(ctx, id, state.token, planner, state.role === 'slow')) throw new Error('规划模型不可用')
           if (turnTokens.get(id) !== state.token || leaders.get(id) !== state) return
           if (state.role === 'slow') deepStates.set(id, 'deep')
@@ -1165,7 +1165,7 @@ export default function (pi: Pi): void {
     }, 5000)
     autosaveTimer.unref?.()
     try {
-      await routeFor(id, turnTokens.get(id) ?? 0, ['--event', 'refresh', '--session', id], '')
+      await routeFor(id, turnTokens.get(id) ?? 0, ['--event', 'refresh', '--session', id, '--cwd', ctx.cwd ?? process.cwd()], '')
     } catch { /* the first turn will retry */ }
     startMemoryWatch(ctx, memoryLabel(ctx))
   })
@@ -1511,7 +1511,7 @@ export default function (pi: Pi): void {
     const wasDeep = deepStates.get(id) === 'deep'
     let ok = false
     if (wasDeep) {
-      const slow = slowDecision(ctx)
+      const slow = decision.slow
       ok = !!slow && await switchModel(ctx, id, turnToken, slow, true)
       if (turnTokens.get(id) !== turnToken) return
       if (!ok) {

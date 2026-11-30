@@ -6,9 +6,10 @@
 //! `AGENTS.md`) expand automatically on every session start. Nothing here
 //! touches the user-level agent directory, so the snapshot travels with git.
 
-use crate::config;
+use crate::{config, workspace as paths};
 use serde_json::{json, Value};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -18,6 +19,7 @@ pub const HANDOFF_REL: &str = ".omp/handoff.md";
 /// that a runaway model cannot dump a transcript into the repository.
 const MAX_BYTES: usize = 64 * 1024;
 const IMPORT_LINE: &str = "@.omp/handoff.md";
+const LOCK_NAME: &str = "fusion-handoff.lock";
 const MARKER_START: &str = "<!-- orzic-fusion:handoff -->";
 const MARKER_END: &str = "<!-- /orzic-fusion:handoff -->";
 
@@ -109,10 +111,20 @@ fn wire_agents(root: &Path) -> Result<bool, String> {
 
 pub fn read(cwd: &str) -> Result<Value, String> {
     let root = workspace(cwd)?;
-    with_read_lock(&root, || read_locked(&root))
+    let directory = root.join(".omp");
+    if let Some(file) = open_read_lock(&directory)? {
+        return read_locked(&root, file);
+    }
+    let snapshot = read_snapshot(&root);
+    // A first save may have created the lock while we read a legacy snapshot.
+    // Once the lock exists, read again under it to cover the full save.
+    match open_read_lock(&directory)? {
+        Some(file) => read_locked(&root, file),
+        None => snapshot,
+    }
 }
 
-fn read_locked(root: &Path) -> Result<Value, String> {
+fn read_snapshot(root: &Path) -> Result<Value, String> {
     let path = handoff_path(root);
     let exists = path.is_file();
     let content = if exists {
@@ -134,40 +146,31 @@ fn read_locked(root: &Path) -> Result<Value, String> {
     }))
 }
 
-/// Serializes snapshot writes across processes (console MCP server, the
-/// extension's CLI calls, two panels saving at once). The lock lives in the
-/// OS temp dir, keyed by the canonical workspace, so it never adds an
-/// untracked file to the repository and a crashed writer's leftover file is
-/// inert: the OS drops the advisory lock with the process.
-fn lock_path(root: &Path) -> PathBuf {
-    let key = hash_bytes(root.to_string_lossy().as_bytes());
-    std::env::temp_dir().join(format!("orzic-handoff-{key}.lock"))
+fn open_read_lock(directory: &Path) -> Result<Option<fs::File>, String> {
+    if !paths::check_directory(directory)? {
+        return Ok(None);
+    }
+    let path = directory.join(LOCK_NAME);
+    paths::check_file(&path)?;
+    match fs::File::open(&path) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("无法打开接续快照读锁 {}: {error}", path.display())),
+    }
 }
 
-/// Runs `f` while holding a shared snapshot lock, so a reader never lands in
-/// the gap where the Windows atomic-replace has removed the old file and not
-/// yet renamed the new one.
-fn with_read_lock<T>(root: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    let path = lock_path(root);
-    let file = fs::OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .open(&path)
-        .map_err(|e| format!("无法打开接续快照锁 {}: {e}", path.display()))?;
+fn read_locked(root: &Path, file: fs::File) -> Result<Value, String> {
     file.lock_shared()
         .map_err(|e| format!("等待接续快照读锁失败: {e}"))?;
-    let out = f();
-    let _ = file.unlock();
-    out
+    read_snapshot(root)
 }
 
-/// Runs `f` while holding the workspace's exclusive snapshot write lock.
-/// Blocking: a second writer waits for the first to finish instead of racing
-/// the read-check-write window.
+/// The CLI and MCP share one workspace lock across temporary directories.
+/// The OS releases the lock when a process exits or crashes.
 fn with_write_lock<T>(root: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    let path = lock_path(root);
+    let directory = paths::ensure_directory(root, Path::new(".omp"))?;
+    let path = directory.join(LOCK_NAME);
+    paths::check_file(&path)?;
     let file = fs::OpenOptions::new()
         .create(true)
         .read(true)
@@ -201,6 +204,8 @@ pub fn save(cwd: &str, content: &str, expected_hash: Option<&str>) -> Result<Val
 }
 
 fn save_locked(root: &Path, content: &str, expected_hash: Option<&str>) -> Result<Value, String> {
+    crate::workspace::check_file(&handoff_path(root))?;
+    crate::workspace::check_file(&agents_path(root))?;
     let path = handoff_path(root);
     let before = current_bytes(root);
     let before_hash = hash_bytes(&before);
@@ -244,6 +249,27 @@ mod tests {
 
     fn cwd(dir: &Path) -> String {
         dir.to_string_lossy().to_string()
+    }
+
+    #[test]
+    fn reading_from_new_workspace_creates_no_directory() {
+        let dir = temp_workspace();
+        let result = read(&cwd(&dir)).unwrap();
+        assert_eq!(result["exists"], false);
+        assert!(!dir.join(".omp").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn reading_legacy_snapshot_creates_no_lock() {
+        let dir = temp_workspace();
+        let omp = dir.join(".omp");
+        fs::create_dir(&omp).unwrap();
+        fs::write(omp.join("handoff.md"), "旧版快照\n").unwrap();
+        let result = read(&cwd(&dir)).unwrap();
+        assert_eq!(result["content"], "旧版快照\n");
+        assert!(!omp.join(LOCK_NAME).exists());
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

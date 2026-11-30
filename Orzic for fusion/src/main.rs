@@ -15,6 +15,7 @@ mod roles;
 mod route;
 mod state;
 mod ui_server;
+mod workspace;
 mod zed;
 
 use serde_json::json;

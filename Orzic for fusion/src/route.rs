@@ -6,12 +6,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-static ROUTE_LOCK: Mutex<()> = Mutex::new(());
+const ROLE_CACHE_TTL_MS: u64 = 10 * 60 * 1000;
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -73,15 +72,20 @@ pub struct RouteState {
     #[serde(default)]
     pub rules: RouteRules,
     #[serde(default)]
-    pub roles: BTreeMap<String, String>,
-    #[serde(default)]
-    pub default_thinking_level: Option<String>,
-    #[serde(default)]
-    pub roles_at: u64,
-    #[serde(default)]
-    pub config_mtime: u64,
+    role_cache: BTreeMap<String, CachedRoles>,
     #[serde(default)]
     pub sessions: BTreeMap<String, SessionState>,
+}
+
+type ConfigFileStamp = Option<(u64, u64)>;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CachedRoles {
+    roles: BTreeMap<String, String>,
+    default_thinking_level: Option<String>,
+    loaded_at: u64,
+    files: Vec<ConfigFileStamp>,
 }
 
 fn load_state() -> RouteState {
@@ -96,36 +100,50 @@ fn save_state(state: &RouteState) -> Result<(), String> {
     write_text_atomic(&state_path(), &text, None)
 }
 
-/// Reads OMP's model roles once and caches them in the route state. The OMP
-/// extension must not pay a ~1s CLI round trip on every message.
-pub fn refresh_roles(state: &mut RouteState) -> Result<(), String> {
-    let cfg = omp::config_snapshot()?;
-    let mut roles_map = BTreeMap::new();
-    if let Some(Value::Object(map)) = omp::entry_value(&cfg, "modelRoles") {
-        for (key, value) in map {
-            if let Some(selector) = value.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                roles_map.insert(key.clone(), selector.to_string());
-            }
-        }
-    }
-    state.roles = roles_map;
-    state.default_thinking_level = omp::entry_value(&cfg, "defaultThinkingLevel")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    state.roles_at = now_ms();
-    state.config_mtime = config_mtime();
-    // Warm the model cache so selectors containing ':' decode correctly.
-    let _ = omp::list_models(false);
-    Ok(())
+fn role_cache_inputs(cwd: &Path) -> Result<(String, Vec<ConfigFileStamp>), String> {
+    let overlay = std::env::var_os("PI_CONFIG_FILES").unwrap_or_default();
+    let overlays = std::env::split_paths(&overlay).filter(|path| !path.as_os_str().is_empty());
+    let agent = omp_agent_dir();
+    let global = [agent.join("config.yml"), agent.join("config.yaml")];
+    let project = cwd.ancestors().flat_map(|dir| {
+        [dir.join(".omp/config.yml"), dir.join(".omp/config.yaml")]
+    });
+    let key = serde_json::to_string(&(cwd, overlay.to_string_lossy())).map_err(|error| error.to_string())?;
+    let files = global.into_iter().chain(project).chain(overlays.map(|path| cwd.join(path)))
+        .map(|path| {
+            let meta = fs::metadata(path).ok()?;
+            let time = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+            Some((time.as_nanos().try_into().ok()?, meta.len()))
+        })
+        .collect();
+    Ok((key, files))
 }
 
-fn config_mtime() -> u64 {
-    fs::metadata(omp_agent_dir().join("config.yml"))
-        .and_then(|meta| meta.modified())
-        .ok()
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(0)
+fn read_roles(cwd: &Path, files: Vec<ConfigFileStamp>) -> Result<CachedRoles, String> {
+    let cfg = omp::config_snapshot_at(cwd)?;
+    let roles = omp::entry_value(&cfg, "modelRoles").and_then(Value::as_object)
+        .into_iter().flatten().filter_map(|(key, value)| {
+            let selector = value.as_str()?.trim();
+            (!selector.is_empty()).then(|| (key.clone(), selector.to_string()))
+        }).collect();
+    Ok(CachedRoles {
+        roles,
+        default_thinking_level: omp::entry_value(&cfg, "defaultThinkingLevel")
+            .and_then(Value::as_str).map(str::to_string),
+        loaded_at: now_ms(),
+        files,
+    })
+}
+
+fn state_lock() -> Result<fs::File, String> {
+    let path = state_path().with_extension("lock");
+    let parent = path.parent().ok_or_else(|| "无效的路由状态目录".to_string())?;
+    fs::create_dir_all(parent).map_err(|error| format!("无法创建路由状态目录：{error}"))?;
+    crate::workspace::check_file(&path)?;
+    let lock = fs::OpenOptions::new().create(true).read(true).write(true).truncate(false)
+        .open(&path).map_err(|error| format!("无法打开路由状态锁：{error}"))?;
+    lock.lock().map_err(|error| format!("无法获取路由状态锁：{error}"))?;
+    Ok(lock)
 }
 
 fn known_models() -> BTreeSet<String> {
@@ -676,7 +694,7 @@ pub fn classify(
 // ── Route execution ─────────────────────────────────────────────────────────
 
 fn build_decision(
-    state: &RouteState,
+    cache: &CachedRoles,
     decision: &Decision,
     plan_ready: bool,
     session: &str,
@@ -686,47 +704,37 @@ fn build_decision(
     } else {
         "default"
     };
-    let mut selector = state
-        .roles
-        .get(role)
-        .cloned()
-        .filter(|s| !s.trim().is_empty());
-    let mut fallback = false;
-    if selector.is_none() && role == "plan" {
-        selector = state
-            .roles
-            .get("default")
-            .cloned()
-            .filter(|s| !s.trim().is_empty());
-        fallback = selector.is_some();
-    }
+    let direct = cache.roles.get(role);
+    let fallback = (role == "plan" && direct.is_none()).then(|| cache.roles.get("default")).flatten();
     let known = known_models();
-    let (model, thinking) = selector
-        .as_deref()
-        .map(|s| roles::decode_selector(s, &known))
-        .unwrap_or((String::new(), None));
-    let effective_thinking = thinking
-        .clone()
-        .or_else(|| state.default_thinking_level.clone());
-
-    let mut out = json!({
-        "mode": decision.mode.clone(),
-        "source": decision.source.clone(),
-        "reason": decision.reason.clone(),
-        "role": role,
-        "selector": selector.clone(),
-        "model": if model.is_empty() { Value::Null } else { json!(model) },
-        "thinking": thinking.clone(),
-        "effectiveThinking": effective_thinking,
-        "planReady": plan_ready,
-        "fallback": fallback,
-        "sessionId": session,
-        "defaultThinkingLevel": state.default_thinking_level.clone(),
-    });
-    if out["selector"].is_null() {
+    let selector = direct.or(fallback);
+    let mut out = model_decision(cache, selector, &known);
+    out["mode"] = json!(decision.mode);
+    out["source"] = json!(decision.source);
+    out["reason"] = json!(decision.reason);
+    out["role"] = json!(role);
+    out["planReady"] = json!(plan_ready);
+    out["fallback"] = json!(fallback.is_some());
+    out["sessionId"] = json!(session);
+    out["defaultThinkingLevel"] = json!(cache.default_thinking_level);
+    if let Some(slow) = cache.roles.get("slow") {
+        out["slow"] = model_decision(cache, Some(slow), &known);
+    }
+    if selector.is_none() {
         out["error"] = json!(format!("OMP 未配置 {role} 模型"));
     }
     out
+}
+
+fn model_decision(cache: &CachedRoles, selector: Option<&String>, known: &BTreeSet<String>) -> Value {
+    let (model, thinking) = selector.map(|selector| roles::decode_selector(selector, known)).unwrap_or_default();
+    let effective = thinking.as_ref().or(cache.default_thinking_level.as_ref());
+    json!({
+        "selector": selector,
+        "model": if model.is_empty() { Value::Null } else { json!(model) },
+        "thinking": thinking,
+        "effectiveThinking": effective,
+    })
 }
 
 pub fn latest_cwd() -> Option<String> {
@@ -747,44 +755,61 @@ pub fn route(
     cwd: &str,
     event: Option<&str>,
 ) -> Result<Value, String> {
-    let _guard = ROUTE_LOCK
-        .lock()
-        .map_err(|_| "路由状态锁不可用".to_string())?;
+    let _guard = state_lock()?;
     let mut state = load_state();
     let session = if session.trim().is_empty() {
         "default"
     } else {
         session.trim()
     };
-    let cwd_value = if cwd.trim().is_empty() {
-        None
-    } else {
-        Some(cwd.to_string())
-    };
-
-    let stale = now_ms().saturating_sub(state.roles_at) > 10 * 60 * 1000;
-    let config_changed = state.config_mtime != config_mtime();
-    if state.roles.is_empty() || stale || config_changed || event == Some("refresh") {
-        if let Err(err) = refresh_roles(&mut state) {
-            if state.roles.is_empty() {
-                return Err(err);
-            }
+    let requested = if cwd.trim().is_empty() { Path::new(".") } else { Path::new(cwd) };
+    let directory = fs::canonicalize(requested)
+        .map_err(|error| format!("无法解析路由工作目录 {}：{error}", requested.display()))?;
+    let canonical = directory.to_string_lossy();
+    let cwd_value = (!cwd.trim().is_empty()).then(|| cwd.to_string());
+    let session_key = serde_json::to_string(&(&canonical, session)).map_err(|error| error.to_string())?;
+    let legacy = state.sessions.get(session).is_some_and(|state| {
+        state.cwd.as_deref().is_some_and(|cwd| fs::canonicalize(cwd).ok().as_ref() == Some(&directory))
+    });
+    if legacy {
+        if let Some(old) = state.sessions.remove(session) {
+            state.sessions.entry(session_key.clone()).or_insert(old);
         }
     }
+    if event == Some("reset") {
+        state.sessions.remove(&session_key);
+        save_state(&state)?;
+        return Ok(json!({"ok": true, "reset": true, "sessionId": session}));
+    }
+
+    let (cache_key, files) = role_cache_inputs(&directory)?;
+    let refresh = event == Some("refresh") || state.role_cache.get(&cache_key).is_none_or(|cache| {
+        now_ms().saturating_sub(cache.loaded_at) >= ROLE_CACHE_TTL_MS || cache.files != files
+    });
+    if refresh {
+        let cache = read_roles(&directory, files)?;
+        state.role_cache.retain(|_, cache| now_ms().saturating_sub(cache.loaded_at) < ROLE_CACHE_TTL_MS);
+        state.role_cache.insert(cache_key.clone(), cache);
+    }
+    let cache = &state.role_cache[&cache_key];
 
     match event {
         Some("refresh") => {
             save_state(&state)?;
             return Ok(json!({
                 "ok": true,
-                "roles": state.roles.clone(),
-                "defaultThinkingLevel": state.default_thinking_level.clone(),
+                "roles": cache.roles,
+                "defaultThinkingLevel": cache.default_thinking_level,
                 "statePath": state_path().to_string_lossy(),
             }));
         }
+        Some("slow") => {
+            if refresh { save_state(&state)?; }
+            return Ok(model_decision(cache, cache.roles.get("slow"), &known_models()));
+        }
         Some("plan-written") => {
             state.sessions.insert(
-                session.to_string(),
+                session_key,
                 SessionState {
                     mode: "execute".into(),
                     updated_at: now_ms(),
@@ -794,11 +819,11 @@ pub fn route(
             );
             save_state(&state)?;
             let decision = decide_execute("plan-written", "PLAN.md 已写入，切换到执行");
-            return Ok(build_decision(&state, &decision, true, session));
+            return Ok(build_decision(cache, &decision, true, session));
         }
         Some("handoff") => {
             state.sessions.insert(
-                session.to_string(),
+                session_key,
                 SessionState {
                     mode: "execute".into(),
                     updated_at: now_ms(),
@@ -808,11 +833,11 @@ pub fn route(
             );
             save_state(&state)?;
             let decision = decide_execute("handoff", "保存交接快照，使用执行模型");
-            return Ok(build_decision(&state, &decision, true, session));
+            return Ok(build_decision(cache, &decision, true, session));
         }
         Some("rework") => {
             state.sessions.insert(
-                session.to_string(),
+                session_key,
                 SessionState {
                     mode: "execute".into(),
                     updated_at: now_ms(),
@@ -822,30 +847,21 @@ pub fn route(
             );
             save_state(&state)?;
             let decision = decide_execute("rework", "自动返工，保持执行模型");
-            return Ok(build_decision(&state, &decision, true, session));
-        }
-        Some("reset") => {
-            state.sessions.remove(session);
-            save_state(&state)?;
-            return Ok(json!({
-                "ok": true,
-                "reset": true,
-                "sessionId": session,
-            }));
+            return Ok(build_decision(cache, &decision, true, session));
         }
         _ => {}
     }
 
     let ready = plan_ready(cwd);
-    let current = state.sessions.get(session).map(|s| s.mode.clone());
+    let current = state.sessions.get(&session_key).map(|state| state.mode.as_str());
     let decision = if handoff_ready(cwd) && handoff_continuation(message) {
         decide_execute("handoff-continuation", "按项目快照继续上一个会话")
     } else {
-        classify(message, current.as_deref(), ready, &state.rules)
+        classify(message, current, ready, &state.rules)
     };
     if decision.source != "direct-response" {
         state.sessions.insert(
-            session.to_string(),
+            session_key,
             SessionState {
                 mode: decision.mode.clone(),
                 updated_at: now_ms(),
@@ -854,13 +870,15 @@ pub fn route(
             },
         );
     }
-    save_state(&state)?;
-    Ok(build_decision(&state, &decision, ready, session))
+    if refresh || legacy || decision.source != "direct-response" {
+        save_state(&state)?;
+    }
+    Ok(build_decision(cache, &decision, ready, session))
 }
 
 // ── OMP extension install ───────────────────────────────────────────────────
 
-const EXTENSION_SOURCE: &str = include_str!("../extensions/fusion-loop.ts");
+pub(crate) const EXTENSION_SOURCE: &str = include_str!("../extensions/fusion-loop.ts");
 
 // The `omp` entry runs the Fusion executable in launcher mode.
 fn user_path_raw() -> Option<String> {
@@ -1054,9 +1072,7 @@ pub fn install_extension() -> Result<Value, String> {
     ])
     .is_ok();
 
-    let mut state = load_state();
-    let _ = refresh_roles(&mut state);
-    let _ = save_state(&state);
+    let _ = route("", "default", "", Some("refresh"));
 
     let shim = install_omp_shim().map_err(|e| format!("扩展已登记，但 omp 入口安装失败：{e}"))?;
 

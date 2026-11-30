@@ -302,6 +302,21 @@ Zed 会在配置更新后重启语言服务器。
 
 角色、技能与 `.omp/` 下的其他配置不在接续快照工具范围内：它们随仓库文件或手动复制走，不由 `fusion_handoff_save` 覆盖。
 
+## Windows 工作树运行目录
+
+安装新版启动器后，可在选定的工作树运行：
+
+```powershell
+$env:ORZIC_WORKSPACE_MODE = 'local'
+omp
+```
+
+启动器从当前目录找到最近的 Git 工作树，也可用绝对路径 `ORZIC_WORKSPACE_ROOT` 指定其内部的工作目录。对没有 Git 的项目，从项目根目录启动或设置该变量。从子目录启动同一个工作树时，使用同一个 `.orzic-runtime/`。其中的 `home/.omp/`、`daemon/`、`natives/`、`cache/`、`worktrees/`、`tmp/` 和 `build/` 分别存放该工作树的 OMP 数据、后台进程状态、原生模块、缓存、子工作树、临时文件和 Cargo 产物。接续正文和锁分别在 `.omp/handoff.md` 和 `.omp/fusion-handoff.lock`，可将锁加入 Git 忽略规则。
+
+工作树模式使用独立的设置、登录和会话。首次使用时在 OMP 内登录。原设置和旧会话仍可通过普通启动入口访问。在当前终端执行 `Remove-Item Env:ORZIC_WORKSPACE_MODE` 后即可用 `omp --resume` 打开旧会话。`--profile` 选择的配置档也位于当前工作树的运行目录内。
+
+`local` 管理默认写入位置。Shell、MCP、外部绝对路径和操作系统维护仍按调用账户的权限运行。`strict` 要求操作系统能约束整个进程树。当前 Windows 启动器无法建立该边界，选择 `strict` 时会报错并退出。
+
 ## 构建与运行
 
 Windows x64 需要 Rust MSVC 工具链和 `llvm-rc.exe` 或 Windows SDK 的 `rc.exe`。从本项目目录运行 `cargo build --locked --release`，产物为 `target\release\orzic-fusion.exe`。可直接运行该文件测试。长期使用时，把 EXE 放到稳定路径，例如 `bin\orzic-fusion.exe`，再安装 OMP 扩展或登记 MCP。`cargo clean` 会清除 Cargo 产物目录。
@@ -319,7 +334,7 @@ if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $record.artifact
 }
 ```
 
-`-Ref` 可指定提交、标签或分支，脚本先解析出完整提交 ID，然后从 Git 归档的源码在临时目录执行锁定构建。发布只包含 `orzic-fusion.exe` 和 `release.json`，默认写入 `dist/` 下按提交和产物哈希命名的新目录。`-OutputDirectory` 可另指定输出根目录。记录包含提交、源码树、工具链、目标架构、锁文件和扩展源码的 SHA-256，以及实际发布的 EXE 大小和 SHA-256。
+`-Ref` 可指定提交、标签或分支，脚本先解析出完整提交 ID，然后在当前工作树的 `target/` 下解包 Git 归档、执行锁定构建并清理本轮暂存。发布只包含 `orzic-fusion.exe` 和 `release.json`，默认写入 `dist/` 下按提交和产物哈希命名的新目录。`-OutputDirectory` 可另指定输出根目录。记录包含提交、源码树、工具链、目标架构、锁文件和扩展源码的 SHA-256，以及实际发布的 EXE 大小和 SHA-256。
 
 ```text
 orzic-fusion.exe                启动桌面控制台（无参数）

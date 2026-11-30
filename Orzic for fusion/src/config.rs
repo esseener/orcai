@@ -27,19 +27,46 @@ pub fn appdata_dir() -> PathBuf {
     home_dir().join("AppData").join("Roaming")
 }
 
-/// OMP's agent directory. `ORZIC_AGENT_DIR` is an explicit override used by
-/// tests and by users with a non-default profile; `PI_CODING_AGENT_DIR` is
-/// OMP's own variable, honoured so a session started under it keeps Fusion on
-/// the same config, credentials and MCP registration.
-pub fn omp_agent_dir() -> PathBuf {
-    for key in ["ORZIC_AGENT_DIR", "PI_CODING_AGENT_DIR"] {
-        if let Ok(p) = env::var(key) {
-            if !p.trim().is_empty() {
-                return PathBuf::from(p);
-            }
-        }
+pub(crate) fn omp_profile(value: Option<&str>) -> Result<Option<&str>, String> {
+    let Some(name) = value.map(str::trim).filter(|name| !name.is_empty() && *name != "default") else {
+        return Ok(None);
+    };
+    let stem = name.split('.').next().unwrap_or_default().to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit());
+    if name.len() > 64
+        || !name.as_bytes()[0].is_ascii_alphanumeric()
+        || name.ends_with('.')
+        || !name.bytes().all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || b"._-".contains(&ch))
+        || reserved
+    {
+        return Err(format!("无效的 OMP 配置档：{name}"));
     }
-    home_dir().join(".omp").join("agent")
+    Ok(Some(name))
+}
+
+pub(crate) fn omp_profile_env() -> Option<String> {
+    env::var("OMP_PROFILE").or_else(|_| env::var("PI_PROFILE")).ok()
+}
+
+pub(crate) fn path_override(key: &str) -> Option<PathBuf> {
+    env::var_os(key).filter(|value| !value.is_empty()).map(PathBuf::from)
+}
+
+pub(crate) fn omp_effective_agent_dir() -> Result<PathBuf, String> {
+    let root = home_dir().join(path_override("PI_CONFIG_DIR").unwrap_or_else(|| ".omp".into()));
+    let profile = omp_profile_env();
+    Ok(match omp_profile(profile.as_deref())? {
+        Some(name) => root.join("profiles").join(name).join("agent"),
+        None => path_override("PI_CODING_AGENT_DIR").unwrap_or_else(|| root.join("agent")),
+    })
+}
+
+pub fn omp_agent_dir() -> PathBuf {
+    path_override("ORZIC_AGENT_DIR")
+        .or_else(|| omp_effective_agent_dir().ok())
+        .unwrap_or_else(|| home_dir().join(".omp").join("agent"))
 }
 
 pub fn omp_mcp_file() -> PathBuf {

@@ -1,3 +1,6 @@
 /_archive/
 node_modules/
 target/
+.muxel/
+.orzic-runtime/
+/.omp/fusion-handoff.lock

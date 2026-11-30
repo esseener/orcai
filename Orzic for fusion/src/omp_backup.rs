@@ -94,28 +94,9 @@ fn stamp() -> u128 {
 }
 
 fn agent_dir() -> Result<PathBuf, String> {
-    let override_path = |key| {
-        std::env::var_os(key)
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-    };
-    let root = override_path("PI_CONFIG_DIR").map_or_else(
-        || config::home_dir().join(".omp"),
-        |path| config::home_dir().join(path),
-    );
-    let profile = std::env::var("OMP_PROFILE")
-        .or_else(|_| std::env::var("PI_PROFILE"))
-        .unwrap_or_default();
-    let omp_dir = if profile.trim().is_empty() {
-        override_path("PI_CODING_AGENT_DIR").unwrap_or_else(|| root.join("agent"))
-    } else {
-        let name = profile.trim().to_ascii_lowercase();
-        if !simple_name(&name) {
-            return Err("当前 OMP 配置档名称无效。".into());
-        }
-        root.join("profiles").join(name).join("agent")
-    };
-    if !omp_dir.is_absolute() || override_path("ORZIC_AGENT_DIR").is_some_and(|dir| dir != omp_dir)
+    let omp_dir = config::omp_effective_agent_dir()?;
+    if !omp_dir.is_absolute()
+        || config::path_override("ORZIC_AGENT_DIR").is_some_and(|dir| dir != omp_dir)
     {
         return Err("OMP 与 Orzic 指向不同的配置目录。请核对当前配置档和目录覆盖项。".into());
     }

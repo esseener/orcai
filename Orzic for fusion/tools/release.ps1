@@ -21,25 +21,43 @@ $target = 'x86_64-pc-windows-msvc'
 $outPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
 
 $runId = [guid]::NewGuid().ToString('N')
-$scratch = Join-Path ([IO.Path]::GetTempPath()) "orzic-release-$runId"
+$targetRoot = Join-Path $projectPath 'target'
+[void][IO.Directory]::CreateDirectory($targetRoot)
+if ((Get-Item -LiteralPath $targetRoot -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+    throw "构建目录不能是联接点或符号链接：$targetRoot"
+}
+# MSVC still has path-length limits when linking from a deep checkout.
+$scratch = Join-Path $targetRoot ('r-' + $runId.Substring(0, 16))
+if (Test-Path -LiteralPath $scratch) { throw "构建暂存目录已存在：$scratch" }
 $stage = Join-Path $outPath ".orzic-release-$runId"
 
 try {
     [void][IO.Directory]::CreateDirectory($scratch)
     $archivePath = Join-Path $scratch 'source.zip'
     & git -C $repoPath -c core.autocrlf=false -c core.eol=lf archive --format=zip "--output=$archivePath" $commit -- $sourcePath
-    $sourceRoot = Join-Path $scratch 'source'
+    $sourceRoot = Join-Path $scratch 's'
     [IO.Compression.ZipFile]::ExtractToDirectory($archivePath, $sourceRoot)
     $source = Join-Path $sourceRoot $sourcePath
-    $targetDir = Join-Path $scratch 'target'
+    $targetDir = Join-Path $scratch 'b'
+    $releaseTemp = Join-Path $scratch 't'
+    [void][IO.Directory]::CreateDirectory($releaseTemp)
+    $originalTemp = $env:TEMP
+    $originalTmp = $env:TMP
+    $originalTmpDir = $env:TMPDIR
 
     Write-Host "正在构建提交 $commit（$target）"
     Push-Location -LiteralPath $source
     try {
+        $env:TEMP = $releaseTemp
+        $env:TMP = $releaseTemp
+        $env:TMPDIR = $releaseTemp
         $rustc = (& rustc -vV) -join "`n"
         $cargo = & cargo --version
         & cargo build --release --locked --target $target --target-dir $targetDir --bin orzic-fusion | Out-Host
     } finally {
+        $env:TEMP = $originalTemp
+        $env:TMP = $originalTmp
+        $env:TMPDIR = $originalTmpDir
         Pop-Location
     }
 

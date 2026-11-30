@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -150,10 +150,16 @@ fn command() -> Command {
 }
 
 fn run_plain(args: &[&str]) -> Result<String, String> {
+    run_plain_in(args, None)
+}
+
+fn run_plain_in(args: &[&str], cwd: Option<&Path>) -> Result<String, String> {
     let exe = find_executable();
-    let out = command()
-        .args(args)
-        .output()
+    let mut command = command();
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
+    let out = command.args(args).output()
         .map_err(|e| format!("无法运行 OMP ({exe}): {e}"))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -168,7 +174,11 @@ fn run_plain(args: &[&str]) -> Result<String, String> {
 }
 
 fn run_json(args: &[&str]) -> Result<Value, String> {
-    let text = run_plain(&args.iter().copied().chain(["--json"]).collect::<Vec<_>>())?;
+    run_json_in(args, None)
+}
+
+fn run_json_in(args: &[&str], cwd: Option<&Path>) -> Result<Value, String> {
+    let text = run_plain_in(&args.iter().copied().chain(["--json"]).collect::<Vec<_>>(), cwd)?;
     serde_json::from_str::<Value>(text.trim())
         .map_err(|e| format!("OMP {} 输出无法解析 JSON: {e}", args.join(" ")))
 }
@@ -198,6 +208,11 @@ fn version() -> Option<String> {
 pub(crate) fn config_snapshot() -> Result<Map<String, Value>, String> {
     let raw = run_json(&["config", "list"])?;
     Ok(raw.as_object().cloned().unwrap_or_default())
+}
+
+pub(crate) fn config_snapshot_at(cwd: &Path) -> Result<Map<String, Value>, String> {
+    let raw = run_json_in(&["config", "list"], Some(cwd))?;
+    raw.as_object().cloned().ok_or_else(|| "OMP 配置列表不是 JSON 对象".into())
 }
 
 /// `omp config list` costs ~1.6s per call. The console reads status far more
