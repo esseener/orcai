@@ -236,7 +236,7 @@ fn launch_scope(cwd: &Path, omp: &Path) -> Result<Option<WorkspaceLaunch>, Strin
         let receipt = config::read_json(&config::omp_agent_dir().join("orzic-fusion-install.json")).ok()?;
         Some(PathBuf::from(receipt.get("exe")?.as_str()?))
     }).filter(|path| path.is_absolute() && path.is_file())
-        .ok_or_else(|| "找不到已安装的 Fusion EXE。请运行 install-omp 或设置 ORZIC_FUSION_EXE。".to_string())?;
+        .ok_or_else(|| "找不到已安装的 Orzic EXE。请运行 install-omp 或设置 ORZIC_FUSION_EXE。".to_string())?;
 
     let state = workspace::ensure_directory(&root, Path::new(".orzic-runtime"))?;
     let prepare = |name: &str| workspace::ensure_directory(&state, Path::new(name));
@@ -306,7 +306,7 @@ pub fn run(launcher: &Path) -> ! {
     let omp = match resolve_omp(launcher) {
         Ok(path) => path,
         Err(message) => {
-            eprintln!("Orzic Fusion: {message}");
+            eprintln!("Orzic: {message}");
             std::process::exit(127);
         }
     };
@@ -314,7 +314,7 @@ pub fn run(launcher: &Path) -> ! {
     let scope = match launch_scope(&cwd, &omp) {
         Ok(scope) => scope,
         Err(error) => {
-            eprintln!("Orzic Fusion：{error}");
+            eprintln!("Orzic：{error}");
             std::process::exit(126);
         }
     };
@@ -364,7 +364,7 @@ pub fn run(launcher: &Path) -> ! {
         let code = match status {
             Ok(status) => status.code().unwrap_or(1),
             Err(error) => {
-                eprintln!("Orzic Fusion: cannot start {}: {error}", omp.display());
+                eprintln!("Orzic: cannot start {}: {error}", omp.display());
                 std::process::exit(127);
             }
         };
@@ -379,7 +379,7 @@ pub fn run(launcher: &Path) -> ! {
             std::process::exit(code);
         }
         if let Err(error) = std::fs::remove_file(&marker) {
-            eprintln!("Orzic Fusion: cannot consume {}: {error}", marker.display());
+            eprintln!("Orzic: cannot consume {}: {error}", marker.display());
             std::process::exit(code);
         }
         trace(temp, "relaunch");

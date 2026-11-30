@@ -28,7 +28,7 @@ const REVIEW_MARKER: &str = "managed by Orzic for fusion";
 pub const ROLE_DEFS: &[(&str, &str, &str)] = &[
     ("plan", "规划 Plan", "只读规划；在 OpenCode 的 plan agent 上运行"),
     ("execute", "执行 Execute", "按已确认计划执行；在 OpenCode 的 build agent 上运行"),
-    ("review", "验收 Review", "独立只读评审；使用 Fusion-owned fusion-review agent"),
+    ("review", "验收 Review", "独立只读评审；使用 Orzic 管理的 fusion-review agent"),
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -165,7 +165,7 @@ fn truncate(text: &str, limit: usize) -> String {
 
 fn private_command(cwd: Option<&Path>, interactive: bool) -> Result<Command, String> {
     let root = std::path::absolute(opencode_profile_dir())
-        .map_err(|e| format!("无法解析 Fusion OpenCode 配置目录：{e}"))?;
+        .map_err(|e| format!("无法解析 Orzic OpenCode 配置目录：{e}"))?;
     let home = root.join("home");
     let config = root.join("config");
     let tmp = root.join("tmp");
@@ -494,7 +494,7 @@ fn lock_state() -> Result<fs::File, String> {
         .open(&path)
         .map_err(|e| format!("无法打开 OpenCode 会话锁：{e}"))?;
     file.try_lock().map_err(|e| match e {
-        fs::TryLockError::WouldBlock => "另一个 Fusion OpenCode 操作正在运行，请等待完成".to_string(),
+        fs::TryLockError::WouldBlock => "另一个 Orzic OpenCode 操作正在运行，请等待完成".to_string(),
         fs::TryLockError::Error(e) => format!("无法锁定 OpenCode 会话：{e}"),
     })?;
     Ok(file)
@@ -559,7 +559,7 @@ fn review_agent_path() -> PathBuf {
 fn review_agent_content() -> String {
     format!(
         r#"---
-description: Orzic for fusion review ({REVIEW_MARKER}; read-only)
+description: Orzic review ({REVIEW_MARKER}; read-only)
 mode: primary
 permissions:
   - action: "*"
@@ -575,7 +575,7 @@ permissions:
     resource: "*"
     effect: allow
 ---
-You are the independent read-only review agent for Orzic for fusion. Review the supplied plan and diff. Do not edit files, run shell commands, launch subagents, or fetch the web. Return only the requested JSON verdict.
+You are the independent read-only review agent for Orzic. Review the supplied plan and diff. Do not edit files, run shell commands, launch subagents, or fetch the web. Return only the requested JSON verdict.
 "#
     )
 }
@@ -593,7 +593,7 @@ fn ensure_review_agent() -> Result<PathBuf, String> {
             .map_err(|e| format!("读取 {} 失败: {e}", path.display()))?;
         if !raw.contains(REVIEW_MARKER) {
             return Err(format!(
-                "{} 已存在但不是 Fusion 管理的 agent；拒绝覆盖",
+                "{} 已存在但不是 Orzic 管理的 agent；拒绝覆盖",
                 path.display()
             ));
         }
@@ -703,7 +703,7 @@ fn run_agent(
         "--model",
         model,
         "--title",
-        "Orzic Fusion",
+        "Orzic",
     ]);
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -799,7 +799,7 @@ fn validate_session(session: &Value, id: &str, cwd: &Path) -> Result<(), String>
     if session["id"].as_str() != Some(id) || directory.is_empty()
         || normalize_cwd(directory) != normalize_cwd(&cwd.to_string_lossy())
     {
-        return Err("OpenCode 会话与 Fusion 工作区不匹配，请重新规划".to_string());
+        return Err("OpenCode 会话与 Orzic 工作区不匹配，请重新规划".to_string());
     }
     Ok(())
 }
@@ -809,7 +809,7 @@ fn verify_session(id: &str, cwd: &Path) -> Result<(), String> {
         private_command(Some(cwd), false)?,
         &["api", "session.get", "--param", &format!("sessionID={id}")],
     )
-    .map_err(|e| format!("无法在 Fusion 私有数据库中读取规划会话，请重新规划：{e}"))?;
+    .map_err(|e| format!("无法在 Orzic 私有数据库中读取规划会话，请重新规划：{e}"))?;
     let value: Value = serde_json::from_str(raw.trim())
         .map_err(|e| format!("OpenCode session.get 返回非法 JSON：{e}"))?;
     validate_session(value.get("data").unwrap_or(&value), id, cwd)
@@ -817,7 +817,7 @@ fn verify_session(id: &str, cwd: &Path) -> Result<(), String> {
 
 fn plan_prompt(task: &str) -> String {
     format!(
-        "你是 Orzic Fusion 的规划阶段。只读调研，不修改项目文件。\n\
+        "你是 Orzic 的规划阶段。只读调研，不修改项目文件。\n\
 用户任务：\n{task}\n\n\
 请输出：目标、可验证的验收标准、实施步骤、涉及文件、风险与假设。\
 不要执行计划，也不要声称已经修改文件。"
@@ -973,7 +973,7 @@ pub fn session_action(body: &Map<String, Value>) -> Result<Value, String> {
             }
             let role = state.roles.get("plan").cloned().unwrap_or_default();
             let model = selector(&role)?;
-            let session_id = create_session(&cwd_path, "Orzic Fusion")?;
+            let session_id = create_session(&cwd_path, "Orzic")?;
             let run = run_agent(
                 &cwd_path,
                 &session_id,
@@ -1006,9 +1006,9 @@ pub fn session_action(body: &Map<String, Value>) -> Result<Value, String> {
                 .get(&key)
                 .cloned()
                 .ok_or_else(|| if state.sessions.contains_key(&key) {
-                    "旧 OpenCode 会话已保留，请在 Fusion 私有配置中重新规划"
+                    "旧 OpenCode 会话已保留，请在 Orzic 私有配置中重新规划"
                 } else {
-                    "当前工作区没有 Fusion 创建的规划会话"
+                    "当前工作区没有 Orzic 创建的规划会话"
                 })?;
             if provided_session.is_empty() || provided_session != session.id {
                 return Err("会话 ID 与当前工作区不匹配；请重新规划".into());
@@ -1058,7 +1058,7 @@ pub fn session_action(body: &Map<String, Value>) -> Result<Value, String> {
                 return Ok(status(&cwd, false));
             }
             ensure_review_agent()?;
-            let review_id = create_session(&cwd_path, "Orzic Fusion Review")?;
+            let review_id = create_session(&cwd_path, "Orzic Review")?;
             let run = run_agent(
                 &cwd_path,
                 &review_id,

@@ -1,4 +1,4 @@
-# Orzic for Fusion · OMP（oh-my-pi）配置与接入
+# Orzic · OMP（oh-my-pi）配置与接入
 
 Orzic 是面向 Windows 的 OMP 桌面控制台、扩展和 MCP 服务。控制台配置 `modelRoles`、`defaultThinkingLevel` 和路由开关。扩展负责按轮模型路由、`PLAN.md` 规划门禁及 `/gogo` 会话接续。保持可执行文件名 `orzic-fusion.exe`、MCP 服务名 `fusion` 和工具前缀 `fusion_`，以便已有客户端继续接入。
 
@@ -11,15 +11,15 @@ Orzic 是面向 Windows 的 OMP 桌面控制台、扩展和 MCP 服务。控制�
 | 客户端 | 能力和接入方式 |
 | --- | --- |
 | OMP（oh-my-pi） | 控制台管理角色模型、思考强度、路由开关和 MCP 登记。扩展提供按轮路由、规划门禁、会话接续与可选的自动验收及返工 |
-| OpenCode | MCP 登记，按回合应用模型与 variant，Fusion 私有配置下创建受控会话，支持手动验收 |
-| Codex | MCP 登记，按回合应用模型与 effort，Fusion 创建并管理 Codex thread，支持手动验收 |
+| OpenCode | MCP 登记，按回合应用模型与 variant，Orzic 私有配置下创建受控会话，支持手动验收 |
+| Codex | MCP 登记，按回合应用模型与 effort，Orzic 创建并管理 Codex thread，支持手动验收 |
 | Zed | MCP 登记和角色 profile 同步，返回每轮路由建议，由用户在 Zed 切换 profile |
 | Claude Desktop、Cursor、Windsurf、Antigravity、Gemini CLI 等 | MCP 登记。也可手动添加标准 JSON `mcpServers` 目标 |
 
 ## 控制台布局
 
 - 无参数启动时创建原生 WebView2 窗口，工作区充足时默认约 `920×640` DIP。顶栏可拖动，双击切换最大化，边缘可缩放。再次打开默认入口会唤起已有默认窗口。WebView2 不可用时回退到 Edge 应用窗口。
-- 首页「Agent 与 MCP」按可用宽度排列，桌面双列，窄窗口单列。每项显示能力、MCP 登记状态和「查看配置」。「概览」汇总 Fusion 版本及各客户端能力。内容在顶栏下滚动。
+- 首页「Agent 与 MCP」按可用宽度排列，桌面双列，窄窗口单列。每项显示能力、MCP 登记状态和「查看配置」。「概览」汇总 Orzic 版本及各客户端能力。内容在顶栏下滚动。
 - OMP 详情把路由开关、全局思考强度、规划／执行／验收分组和保存状态放在前面。MCP 注册、会话资源、OMP 环境和汉化状态折叠在下方。OpenCode 和 Codex 详情可在「角色模型」和「受控会话」之间切换。
 - 控制台资源随 EXE 提供，页面通过本机 `127.0.0.1` 加载。右上角窗口控件、刷新和退出服务可直接操作。模型弹层支持 `Esc` 关闭并把焦点还给触发按钮。
 
@@ -27,18 +27,18 @@ Orzic 是面向 Windows 的 OMP 桌面控制台、扩展和 MCP 服务。控制�
 
 ## OMP 安装与启动
 
-先安装 OMP，再从稳定位置安装 Fusion 扩展。需要复现本文的中文界面时，使用 Windows 上 Bun 安装的 OMP `19.3.0`。构建并准备好 `bin` 后，从本项目目录运行以下命令。使用发布目录中的 EXE 时，请替换为对应路径。[oh-my-pi](https://github.com/can1357/oh-my-pi) · [构建与运行](#构建与运行)
+先安装 OMP，再从稳定位置安装 Orzic 扩展。需要复现本文的中文界面时，使用 Windows 上 Bun 安装的 OMP `19.3.0`。构建并准备好 `bin` 后，从本项目目录运行以下命令。使用发布目录中的 EXE 时，请替换为对应路径。[oh-my-pi](https://github.com/can1357/oh-my-pi) · [构建与运行](#构建与运行)
 
 ```powershell
 bun add -g @oh-my-pi/pi-coding-agent@19.3.0
 .\bin\orzic-fusion.exe install-omp
 ```
 
-`install-omp` 写入 OMP Agent 目录下的 `extensions/fusion-loop.ts` 并登记到 `extensions`，尝试启用 `extensionRenderers.transcriptPresenters`，同时安装 `%LOCALAPPDATA%\OrzicFusion\bin\omp.exe` 启动器并更新用户 `PATH`。打开新终端后运行 `omp --version`，再运行 `omp`。扩展记录安装时的 Fusion EXE 路径，移动 EXE 或更新扩展后从新位置重跑 `install-omp`，再重启 OMP。
+`install-omp` 写入 OMP Agent 目录下的 `extensions/fusion-loop.ts` 并登记到 `extensions`，尝试启用 `extensionRenderers.transcriptPresenters`，同时安装 `%LOCALAPPDATA%\OrzicFusion\bin\omp.exe` 启动器并更新用户 `PATH`。打开新终端后运行 `omp --version`，再运行 `omp`。扩展记录安装时的 Orzic EXE 路径，移动 EXE 或更新扩展后从新位置重跑 `install-omp`，再重启 OMP。
 
-启动器按 `ORZIC_OMP_EXE`、`%USERPROFILE%\.bun\bin\omp.exe`、WindowsApps、`PATH` 的顺序寻找真实 OMP。它会跳过自身。解析到 Bun 安装的入口时，启动同一套 Bun 下的 OMP `dist/cli.js`。`uninstall-omp` 移除已登记的 Fusion 扩展及其文件。
+启动器按 `ORZIC_OMP_EXE`、`%USERPROFILE%\.bun\bin\omp.exe`、WindowsApps、`PATH` 的顺序寻找真实 OMP。它会跳过自身。解析到 Bun 安装的入口时，启动同一套 Bun 下的 OMP `dist/cli.js`。`uninstall-omp` 移除已登记的 Orzic 扩展及其文件。
 
-日常路由由扩展按需调用 Fusion CLI。注册 `fusion` MCP 后，客户端也可单独拉起 stdio 服务并调用工具。两个入口均可在关闭桌面窗口后使用。
+日常路由由扩展按需调用 Orzic CLI。注册 `fusion` MCP 后，客户端也可单独拉起 stdio 服务并调用工具。两个入口均可在关闭桌面窗口后使用。
 
 ## OMP 中文界面（OMP Chinese localization）
 
@@ -82,21 +82,21 @@ bun .\tools\patch-omp-advisor-zh.mjs --restore --bundle $bundle
 
 - **口径**：本机进程常驻内存（RSS / Windows Working Set），单位 GB/MB；不是 token、费用、会话文件或云端模型的上下文。采样时间与“进程级 / 本次运行”一起显示。
 - **默认预警线**：1.75 GiB（1792 MiB），回落到 1.5 GiB 以下才重新武装；同一个进程的一次高占用只提醒一次。`ORZIC_FUSION_MEM_WARN_MB` / `ORZIC_FUSION_MEM_RESET_MB` 可改阈值，主要用于测试。
-- **归属**：OMP 由已安装扩展每 5 秒上报本进程 RSS，进程内的多个会话共享这一个数字；OpenCode、Codex 只统计 Fusion 自己启动、并能确认 PID 的运行进程。只有 MCP 注册的客户端（Claude Desktop、Cursor 等）不显示用量，也不猜测。
+- **归属**：OMP 由已安装扩展每 5 秒上报本进程 RSS，进程内的多个会话共享这一个数字；OpenCode、Codex 只统计 Orzic 自己启动、并能确认 PID 的运行进程。只有 MCP 注册的客户端（Claude Desktop、Cursor 等）不显示用量，也不猜测。
 - **失效**：样本 30 秒过期；读取时还会校验 PID 是否存活、进程创建时间是否一致，进程退出或 PID 复用后立即不再显示。
 - **提醒行为**：超过预警线时，OMP 会话内会收到中文提示，详情卡显示“超过预警”。提醒只建议先整理进度再开新对话，不会自动创建会话、压缩、杀进程或删除历史；`/new` 会保留旧会话，`/handoff` 是原会话内压缩，不是新会话。
 - **多会话**：同一 Agent 有多个已知会话或运行时，按会话分块显示（会话 ID + 阶段作小标题），不会把多组数据拼成一条；每块各自带工作区、内存和采样时间。
 - **交接提纲**：点「复制交接提纲」得到目标 / 已完成 / 未完成 / 决策 / 关键文件 / 下一步的模板，附当前 Agent、会话、工作区、阶段和内存；未上报的字段留空由你补全，不伪造摘要。
 - 路由和内存采样的子进程异步运行，避免等待期间卡住 OMP 的输入界面；路由结果仍在模型开始前生效，模型目录刷新仍可能影响开始响应的时间。
 - **自动保存**：会话有新内容后，每隔五分钟在空闲时由模型整理并保存交接快照；保存会使用模型，可能产生调用费用。断电时只能恢复已完成保存的内容。`/gogo` 仍可主动保存并重启进程，`/gogo keep` 仍可立即保存。
-- **`/gogo` 保存并接续**：在 OMP 输入 `/gogo`，模型整理并保存快照；文件稳定且会话空闲后，扩展写入重启标记并退出 OMP。Fusion 的 `omp.exe` 入口确认标记后在同一终端启动新的 OMP，并传入「接着上一个会话继续」。普通退出不会重启；`/gogo keep` 只保存不退出。
-- **接续与负责人恢复**。启动器完成 `/gogo` 后，新 OMP 会话会收到实际重启的信息。任务仍由规划负责人指导时，Fusion 会核对来源会话、工作区、计划内容和快照时效，再把重启事实和交接摘要一并交给负责人。负责人据此判断该核查旧步骤还是派发下一步。`/gogo keep` 保存后会确认留在当前会话，并继续此前的指导。快照不匹配或保存失败时，面板会提示原因。
+- **`/gogo` 保存并接续**：在 OMP 输入 `/gogo`，模型整理并保存快照；文件稳定且会话空闲后，扩展写入重启标记并退出 OMP。Orzic 的 `omp.exe` 入口确认标记后在同一终端启动新的 OMP，并传入「接着上一个会话继续」。普通退出不会重启；`/gogo keep` 只保存不退出。
+- **接续与负责人恢复**。启动器完成 `/gogo` 后，新 OMP 会话会收到实际重启的信息。任务仍由规划负责人指导时，Orzic 会核对来源会话、工作区、计划内容和快照时效，再把重启事实和交接摘要一并交给负责人。负责人据此判断该核查旧步骤还是派发下一步。`/gogo keep` 保存后会确认留在当前会话，并继续此前的指导。快照不匹配或保存失败时，面板会提示原因。
 - **模型不可用时降级**：普通执行或返工角色的模型在本机不存在时，扩展提示并沿用当前模型；负责人指导中的规划或执行模型不可用时会停止指导并提示。交接快照使用仓库相对路径。
 - 扩展通过内部命令 `orzic-fusion mem-report` 写入单一状态文件；控制台 API `GET /api/session-memory` 只读该文件。
 
 ## Advisor 输出语言
 
-OMP 启动会话时读取 `WATCHDOG.md`。如果希望新生成的顾问建议使用简体中文，可在项目或 OMP Agent 目录的 `WATCHDOG.md` 加入语言要求。启动新 OMP 进程或在交互界面使用 `/restart` 重载。已记录的建议正文会按原文显示。Fusion 的 PASS/REWORK 验收由验收模型另行生成。
+OMP 启动会话时读取 `WATCHDOG.md`。如果希望新生成的顾问建议使用简体中文，可在项目或 OMP Agent 目录的 `WATCHDOG.md` 加入语言要求。启动新 OMP 进程或在交互界面使用 `/restart` 重载。已记录的建议正文会按原文显示。Orzic 的 PASS/REWORK 验收由验收模型另行生成。
 
 ## 终端显示
 
@@ -104,7 +104,7 @@ OMP 启动会话时读取 `WATCHDOG.md`。如果希望新生成的顾问建议�
 
 - `extensionRenderers.transcriptPresenters: true` 启用工具调用的紧凑显示。`install-omp` 会尝试写入该设置。
 - 普通工具调用压成一行，`todo` 返回 `full` 保留任务树。自动保存通知使用按 `fusion-autosave` 类型注册的消息渲染器，在对话区显示一行 `• 已自动保存`。
-- 状态栏下方不写 Fusion 状态行：保存、验收、返工都不再占用那一行；模型与思考档位只在底部状态栏内显示。
+- 状态栏下方不写 Orzic 状态行：保存、验收、返工都不再占用那一行；模型与思考档位只在底部状态栏内显示。
 - `display.showTokenUsage` 为 `false` 时隐藏 token 用量行。开启时可查看宿主提供的时间、token、耗时和吞吐。
 - 工具执行期间会清空活动行文案（`setWorkingMessage('')`），宿主自己的计时与 tok/s 尾部仍在。
 - Herdr 左侧 Agents 面板的 Working/Idle、任务完成提示来自 Herdr 自身，不受 OMP 配置影响；Orzic 控制台和 `/export` 的 HTML 各有自己的渲染路径，不套用 presenter。
@@ -116,13 +116,13 @@ OMP 启动会话时读取 `WATCHDOG.md`。如果希望新生成的顾问建议�
 flowchart LR
   GUI["本地控制台<br/>127.0.0.1 + token"] --> Core
   MCP["MCP stdio 服务<br/>orzic-fusion.exe mcp"] --> Core
-  Core["fusion 内核<br/>roles / state"] --> OMP["OMP 适配器<br/>omp config / models"]
+  Core["Orzic 内核<br/>roles / state"] --> OMP["OMP 适配器<br/>omp config / models"]
   Core --> OC["OpenCode 适配器<br/>session.create / run / review"]
   Core --> CX["Codex 适配器<br/>exec / App Server / review"]
   Core --> Conn["连接器<br/>mcpServers + OpenCode mcp + Codex CLI"]
   OMP --> OmpCfg["~/.omp/agent/config.yml"]
   OC --> OcCfg["~/.config/opencode/opencode.json<br/>+ fusion-review.md"]
-  CX --> CxCfg["~/.codex/config.toml<br/>+ Fusion 状态"]
+  CX --> CxCfg["~/.codex/config.toml<br/>+ Orzic 状态"]
   Conn --> Hosts["OMP / OpenCode / Codex / Claude / Cursor / ..."]
 ```
 
@@ -132,7 +132,7 @@ flowchart LR
 - `src/agents/omp.rs` 通过 `omp config list --json`、`omp models ls --json` 和 `omp --version` 读取状态，通过 `omp config set` 保存配置。OMP 的设置初始化可在缺少主配置时迁移旧配置。
 - `src/agents/opencode.rs`：OpenCode v2 适配器。用 `opencode api session.create` 显式绑定工作区，`opencode run --format json` 跑规划/执行/验收；角色选择按回合应用 `--model provider/model#variant`。
 - `src/agents/codex.rs` 通过 `model/list` 读模型和思考档，规划与验收使用只读 `codex exec`，执行使用 App Server 的 `thread/resume` 和 `turn/start`，再通过 `thread/read` 回读实际档位。
-- `src/connectors.rs` 管理各客户端的 Fusion 登记。OMP 与通用客户端使用 `mcpServers`，OpenCode 使用现有 `mcp` 映射，Codex 通过 `codex mcp add/remove` 写入对应 TOML 条目。
+- `src/connectors.rs` 管理各客户端的 Orzic 登记。OMP 与通用客户端使用 `mcpServers`，OpenCode 使用现有 `mcp` 映射，Codex 通过 `codex mcp add/remove` 写入对应 TOML 条目。
 - `src/mcp.rs`：JSON-RPC stdio 服务。
 - `src/ui_server.rs` + `src/ui/`：仅监听 `127.0.0.1`，每次启动生成随机 token；页面关闭后自动退出。
 
@@ -156,7 +156,7 @@ OMP 的路由先选择 `plan` 或 `default`。模型会根据任务范围、数�
 
 用户的新消息优先：追问会暂时中断指导，回答后恢复原任务；新的任务按路由重新规划；明确停止则停止指导。负责人无法取得有效结果、模型不可用或达到 12 轮指导上限时会提示并停止，计划和已完成的工作保留。负责人判定完成后，若工作区启用了自动验收，仍会执行验收；启用自动返工时，返工结果会交回负责人检查。
 
-用户明确要求只回复时，Fusion 直接处理该轮。对于明示的回复原文，如果模型仅多加了一个句号，扩展会在最终消息中移除它。工具权限按当轮要求生效，被打断的指导任务等待用户要求继续。复杂或含糊的措辞仍可能被误判。
+用户明确要求只回复时，Orzic 直接处理该轮。对于明示的回复原文，如果模型仅多加了一个句号，扩展会在最终消息中移除它。工具权限按当轮要求生效，被打断的指导任务等待用户要求继续。复杂或含糊的措辞仍可能被误判。
 
 ## OpenCode 接入
 
@@ -176,35 +176,35 @@ OMP 的路由先选择 `plan` 或 `default`。模型会根据任务范围、数�
     }
   }
   ```
-- 如已有 `mcp.servers`，则在该映射下写入 `fusion`。控制台写入前会备份配置，仅更新可识别的 Fusion 条目。发现同目录 JSONC、无效 JSON 或同名非 Fusion 条目时，会拒绝自动写入。
+- 如已有 `mcp.servers`，则在该映射下写入 `fusion`。控制台写入前会备份配置，仅更新可识别的 Orzic 条目。发现同目录 JSONC、无效 JSON 或同名非 Orzic 条目时，会拒绝自动写入。
 - `opencode mcp list` 用于确认连接状态。早期 OpenCode CLI `2.4.1` 的一次实测还调用了 `fusion_status`。该记录与下文基于 `--standalone` 的受控会话分开。
 
 ### 角色模型
 
-- OpenCode 详情提供 `plan` / `execute` / `review` 三个角色，保存到 Fusion 状态 `~/.omp/agent/orzic-fusion-opencode.json`。
+- OpenCode 详情提供 `plan` / `execute` / `review` 三个角色，保存到 Orzic 状态 `~/.omp/agent/orzic-fusion-opencode.json`。
 - 每轮通过 `opencode run --model provider/model#variant` 应用，不写 OMP `modelRoles`，也不改 OpenCode 根级默认模型。
-- 模型目录在 Fusion 私有 OpenCode 配置中查询。variant 来自模型目录，模型或 variant 失效时保存会明确报错。
+- 模型目录在 Orzic 私有 OpenCode 配置中查询。variant 来自模型目录，模型或 variant 失效时保存会明确报错。
 - 只读验收使用私有配置下的 `config/agents/fusion-review.md`，仅允许 read、glob、grep。验收时独立创建会话。
 
 ### 首次使用私有配置
 
 受控会话使用 OpenCode CLI 2.4.2 的 `--standalone`。默认目录是 `~/.omp/agent/opencode-profile/`，也会随 `ORZIC_AGENT_DIR` 或 `PI_CODING_AGENT_DIR` 移动。配置在 `config/opencode.json`，数据库为 `opencode.db`。模型目录、凭据、缓存和日志均由私有 CLI 使用专用目录。
 
-需要认证时，从终端运行 `orzic-fusion.exe opencode-auth [provider]`。自定义 provider 写入私有 `config/opencode.json`，再在控制台刷新模型目录。桌面和 TUI 的配置以及凭据继续保存在各自原有位置。旧共享服务内的会话和 Fusion 旧记录仍保留，进入新的执行链路前请重新规划。
+需要认证时，从终端运行 `orzic-fusion.exe opencode-auth [provider]`。自定义 provider 写入私有 `config/opencode.json`，再在控制台刷新模型目录。桌面和 TUI 的配置以及凭据继续保存在各自原有位置。旧共享服务内的会话和 Orzic 旧记录仍保留，进入新的执行链路前请重新规划。
 
 ### 受控会话
 
-1. 填写工作区与任务，点「开始规划」。Fusion 在私有数据库中创建会话，绑定工作区后用 `plan` agent 运行。
+1. 填写工作区与任务，点「开始规划」。Orzic 在私有数据库中创建会话，绑定工作区后用 `plan` agent 运行。
 2. 规划完成后按钮变为「确认并执行」；未确认不会进入执行。
-3. 确认后，Fusion 在私有数据库中核对会话 ID 和工作区，再在同一会话用 `build` agent 和 `execute` 角色模型运行。
-4. 执行完成后可点「验收」；Fusion 收集该工作区 diff，用 `fusion-review` 只读 agent 返回 PASS/REWORK。
+3. 确认后，Orzic 在私有数据库中核对会话 ID 和工作区，再在同一会话用 `build` agent 和 `execute` 角色模型运行。
+4. 执行完成后可点「验收」；Orzic 收集该工作区 diff，用 `fusion-review` 只读 agent 返回 PASS/REWORK。
 5. 结果保存在 OpenCode 详情，不覆盖 OMP 上一次验收；OpenCode 当前不自动回喂。
 
 ### 边界
 
-- 只管理 Fusion 创建的会话，不接管用户已打开的 OpenCode 终端/桌面会话。
-- 受控入口和验收各自启动 `--standalone` CLI 进程，共用 Fusion 自己的数据库与配置。原生 Desktop 和 TUI 的服务、数据库、标签和日志由各客户端管理。
-- 共享服务停机或返回错误时，Fusion 仍使用私有实例。私有实例或模型调用失败时，控制台显示该次调用的错误。
+- 只管理 Orzic 创建的会话，不接管用户已打开的 OpenCode 终端/桌面会话。
+- 受控入口和验收各自启动 `--standalone` CLI 进程，共用 Orzic 自己的数据库与配置。原生 Desktop 和 TUI 的服务、数据库、标签和日志由各客户端管理。
+- 共享服务停机或返回错误时，Orzic 仍使用私有实例。私有实例或模型调用失败时，控制台显示该次调用的错误。
 - OpenCode 自动验收/回喂尚未接入；当前只有手动验收。
 - 只有用户显式注册 MCP 时会编辑全局纯 JSON 配置。受控入口禁用项目级 OpenCode 配置读取。
 
@@ -222,32 +222,32 @@ command = 'C:\Tools\OrzicFusion\bin\orzic-fusion.exe'
 args = ["mcp"]
 ```
 
-用 `codex mcp get fusion --json` 核对命令、参数和启用状态。控制台经 `codex mcp add/remove` 修改 Fusion 的条目，写前备份到同目录的 `orzic-backup/`，遇到非 Fusion 同名条目时拒绝覆盖。`CODEX_HOME` 可覆盖默认配置目录。客户端实际连通测试见[验证记录](#验证记录)。
+用 `codex mcp get fusion --json` 核对命令、参数和启用状态。控制台经 `codex mcp add/remove` 修改 Orzic 的条目，写前备份到同目录的 `orzic-backup/`，遇到非 Orzic 同名条目时拒绝覆盖。`CODEX_HOME` 可覆盖默认配置目录。客户端实际连通测试见[验证记录](#验证记录)。
 
 ### 角色模型
 
-- Codex 详情提供 `plan` / `execute` / `review`，保存到 Fusion 状态 `~/.omp/agent/orzic-fusion-codex.json`。
+- Codex 详情提供 `plan` / `execute` / `review`，保存到 Orzic 状态 `~/.omp/agent/orzic-fusion-codex.json`。
 - 模型目录来自本机 App Server `model/list`，思考档来自每个模型的 `supportedReasoningEfforts`；保存和发回合前校验，失效时明确报错。
 - 规划与验收用 `codex exec --ignore-rules --json -s read-only -c web_search=disabled -c mcp_servers={} -c plugins={}`。该调用关闭搜索、MCP 和插件，保留模型 provider 配置。执行用 App Server 恢复 thread 并运行，采用工作区写入沙箱。
 - 执行后通过 `thread/read` 回读线程的 `model` / `reasoningEffort`，界面同时显示请求值和实际值；模型重路由事件也会记录。
 
 ### 受控会话
 
-1. 填写工作区与任务，点「开始规划」。Fusion 用隔离 `codex exec` 创建 thread，规划只读。
+1. 填写工作区与任务，点「开始规划」。Orzic 用隔离 `codex exec` 创建 thread，规划只读。
 2. 规划完成后按钮变为「确认并执行」；后端同时校验会话 ID、工作区、任务、计划指纹和阶段。
 3. 确认后用 App Server 恢复同一 thread，以执行角色模型/effort 和 `workspaceWrite` 运行。
-4. 执行完成后可点「验收」；Fusion 收集该工作区 diff，用独立隔离的 Codex 只读会话和严格 JSON schema 返回 PASS/REWORK。
+4. 执行完成后可点「验收」；Orzic 收集该工作区 diff，用独立隔离的 Codex 只读会话和严格 JSON schema 返回 PASS/REWORK。
 5. 结果保存在 Codex 详情，不覆盖 OMP/OpenCode 上一次验收；Codex 当前不自动回喂。
 
 ### 边界
 
-- 只管理 Fusion 创建的 thread，不接管用户已有 Codex 终端/桌面会话。
+- 只管理 Orzic 创建的 thread，不接管用户已有 Codex 终端/桌面会话。
 - 模型须能通过当前 Codex 登录和 provider 配置使用。设置失效时，界面显示错误。执行阶段允许当前配置的 MCP 与插件。
 - Codex 自动验收/回喂尚未接入；当前只有手动验收。
 
 ## Zed 接入
 
-通过 `context_servers.fusion` 注册 MCP，并把 OMP 的 `modelRoles` 投影成 Zed Agent profile。Windows 默认文件为 `%APPDATA%\Zed\settings.json`，可用 `ORZIC_ZED_SETTINGS` 指定。Fusion 对 JSONC 做定点修改，保留无关配置和注释，写前备份到同目录 `orzic-backup`。
+通过 `context_servers.fusion` 注册 MCP，并把 OMP 的 `modelRoles` 投影成 Zed Agent profile。Windows 默认文件为 `%APPDATA%\Zed\settings.json`，可用 `ORZIC_ZED_SETTINGS` 指定。Orzic 对 JSONC 做定点修改，保留无关配置和注释，写前备份到同目录 `orzic-backup`。
 
 ```powershell
 orzic-fusion.exe zed-sync            # 只查看映射与注册状态
@@ -270,7 +270,7 @@ orzic-fusion.exe connect --target zed --off   # 只移除 MCP
 | `fusion-advisor` 顾问 Advisor | `advisor` | 只读 |
 | `fusion-smol` 轻量 Smol | `smol` | 全部内置工具 |
 
-规划和审查 profile 通过 Zed 的工具配置关闭编辑与终端等工具。模型和思考档以 Zed 中可用的配置为准，映射受限时预览会提示。无法映射模型时，Fusion 保留 profile 中已有的模型，由用户在 Zed 中选择。
+规划和审查 profile 通过 Zed 的工具配置关闭编辑与终端等工具。模型和思考档以 Zed 中可用的配置为准，映射受限时预览会提示。无法映射模型时，Orzic 保留 profile 中已有的模型，由用户在 Zed 中选择。
 
 ### 每轮判定
 
@@ -388,7 +388,7 @@ provider/namespace:model-id:xhigh  # 再加角色级思考档位
 - `reasoning: false` 的模型显示“该模型不支持思考强度”，不会写入无效档位。
 - 角色卡与模型选择器显示上下文窗口、输入/输出单价（每 1M token）。单价来自 OMP 模型目录；没有报价的模型显示“成本未知”。
 
-模型目录来自 `omp models ls --json`，会随 provider 及认证状态变化。Fusion 缓存五分钟，也可以点「刷新模型」。OMP 配置快照按 `config.yml` 修改时间校验。打开详情时先读角色和开关，再补全模型目录和版本。界面中的费用是每百万 token 的单价，实际费用取决于上下文、思考强度与回合数。
+模型目录来自 `omp models ls --json`，会随 provider 及认证状态变化。Orzic 缓存五分钟，也可以点「刷新模型」。OMP 配置快照按 `config.yml` 修改时间校验。打开详情时先读角色和开关，再补全模型目录和版本。界面中的费用是每百万 token 的单价，实际费用取决于上下文、思考强度与回合数。
 
 ## 按轮模型路由与 PLAN.md 规划门禁
 
@@ -404,8 +404,8 @@ provider/namespace:model-id:xhigh  # 再加角色级思考档位
 
 **规划阶段**
 
-- Fusion 的规划模式使用 `modelRoles.plan`，按配置回退到 `modelRoles.default`。模型不可用时会提示并停止该规划路径。
-- Fusion 规划阶段限制有副作用的工具，常规文件写入仅允许当前工作区根目录的普通文件 `PLAN.md`。计划非空并成功写入后，由规划负责人逐步交接执行。
+- Orzic 的规划模式使用 `modelRoles.plan`，按配置回退到 `modelRoles.default`。模型不可用时会提示并停止该规划路径。
+- Orzic 规划阶段限制有副作用的工具，常规文件写入仅允许当前工作区根目录的普通文件 `PLAN.md`。计划非空并成功写入后，由规划负责人逐步交接执行。
 - 使用 OMP 原生规划模式时，由 OMP 管理会话内的计划草稿和批准后的执行派发。
 
 **执行阶段**
@@ -452,7 +452,7 @@ MCP 工具：`fusion_accept`。
 - 新用户消息会取消正在进行的自动评审；工作区在评审期间变化返回 STALE，不回喂。
 - 关闭回喂时只显示结果。
 - 多工作区各自保存最近指纹，交替验收不同工作区不会互相顶掉去重记录。
-- 取消评审时，Windows 上已经发出的 OMP 请求可能已产生费用；Fusion 只停止后续结果注入。
+- 取消评审时，Windows 上已经发出的 OMP 请求可能已产生费用；Orzic 只停止后续结果注入。
 - 评审对象是扩展收到的会话 cwd；同一 OMP 会话切换工作区时以当前 cwd 为准。
 
 命令行（供扩展调用）：
@@ -515,8 +515,8 @@ Zed 可在「Agent 与 MCP」里直接注册/取消注册（`--target zed`），
 
 | 变量 | 用途 |
 | --- | --- |
-| `ORZIC_AGENT_DIR` | 覆盖 Fusion 使用的 OMP Agent 目录。未设置时使用 `PI_CODING_AGENT_DIR`，否则默认 `~/.omp/agent` |
-| `ORZIC_OMP_BIN` | 指定 Fusion 适配器查询版本、模型及配置时使用的 OMP 入口 |
+| `ORZIC_AGENT_DIR` | 覆盖 Orzic 使用的 OMP Agent 目录。未设置时使用 `PI_CODING_AGENT_DIR`，否则默认 `~/.omp/agent` |
+| `ORZIC_OMP_BIN` | 指定 Orzic 适配器查询版本、模型及配置时使用的 OMP 入口 |
 | `ORZIC_OMP_EXE` | 指定 Windows `omp` 启动器和汉化操作解析的真实入口 |
 | `ORZIC_OPENCODE_BIN` | 指定 `opencode` 可执行文件 |
 | `ORZIC_CODEX_BIN` | 指定 `codex` 可执行文件 |
@@ -527,7 +527,7 @@ Zed 可在「Agent 与 MCP」里直接注册/取消注册（`--target zed`），
 
 ### 正式 Windows 入口
 
-以下验收对应 Fusion `0.1.0`、OMP `19.3.0` 和 Windows Bun 安装。正常登录环境中，`bin` 与 `target/release` 的 EXE 哈希相同。MCP 两个路径分别启动验证。
+以下验收对应 Orzic `0.1.0`、OMP `19.3.0` 和 Windows Bun 安装。正常登录环境中，`bin` 与 `target/release` 的 EXE 哈希相同。MCP 两个路径分别启动验证。
 
 | 验收入口 | 结果 |
 | --- | --- |

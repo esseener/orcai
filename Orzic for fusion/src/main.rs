@@ -70,7 +70,7 @@ fn print_help() {
   orzic-fusion.exe uninstall-omp  移除 OMP 扩展登记
   orzic-fusion.exe omp-backup    创建或更新 OMP 迁移备份 [绝对路径.omp-backup.json]
   orzic-fusion.exe omp-restore   合并恢复 OMP 迁移备份 [绝对路径.omp-backup.json]
-  orzic-fusion.exe opencode-auth  登录 Fusion 专用 OpenCode 配置（可选 provider 参数）
+  orzic-fusion.exe opencode-auth  登录 Orzic 专用 OpenCode 配置（可选 provider 参数）
   orzic-fusion.exe accept         手动验收：收集 diff，用 review 角色模型判定
                                     --cwd <工作区目录>
                                     --auto 仅在已开启自动验收的工作区运行

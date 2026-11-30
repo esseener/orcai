@@ -225,7 +225,7 @@ fn tools_schema() -> Value {
         },
         {
             "name": "fusion_open_console",
-            "description": "Launch the Orzic for fusion desktop console window.",
+            "description": "Launch the Orzic desktop console window.",
             "inputSchema": { "type": "object", "properties": {} }
         }
     ])
@@ -467,7 +467,7 @@ pub fn handle_rpc_request(req: &Value) -> Option<Value> {
             "resources": [
                 {
                     "uri": "fusion://status",
-                    "name": "Orzic Fusion Status",
+                    "name": "Orzic Status",
                     "description": "Roles, models, flags and MCP connector status.",
                     "mimeType": "application/json"
                 },

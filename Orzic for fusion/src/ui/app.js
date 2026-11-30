@@ -140,7 +140,7 @@ function openAgent(id) {
     const caps = target.capabilities || [];
     $('agent-subtitle').textContent = caps.length
       ? `${target.kind} · ${caps.join(' / ')}`
-      : `${target.kind} · 仅支持 MCP 注册；Fusion 不管理它的角色模型或受控会话。`;
+      : `${target.kind} · 仅支持 MCP 注册；Orzic 不管理它的角色模型或受控会话。`;
     const rolesSlot = $('agent-roles');
     if (rolesSlot) rolesSlot.innerHTML = '';
     if (id === 'zed') loadZed(false);
@@ -1037,7 +1037,7 @@ function renderMemory(slotId, agentId) {
     )
     .join('');
   const empty = target?.capabilities?.length
-    ? '未观测到该 Agent 的会话。OMP 由扩展上报；OpenCode / Codex 只在 Fusion 启动的运行期间显示。'
+    ? '未观测到该 Agent 的会话。OMP 由扩展上报；OpenCode / Codex 只在 Orzic 启动的运行期间显示。'
     : '该客户端未提供会话归属，只能管理 MCP 注册。';
   slot.innerHTML = `
     <div class="card memory-card">
@@ -1069,7 +1069,7 @@ async function copyHandoff(agentId) {
   const sample = agentSamples(agentId)[0];
   if (!sample) return;
   const text = [
-    'Orzic Fusion 交接提纲',
+    'Orzic 交接提纲',
     `Agent：${target?.label || agentId}`,
     `会话：${sample.sessionId || '未命名'}`,
     `工作区：${sample.cwd || '（未上报）'}`,
@@ -1083,7 +1083,7 @@ async function copyHandoff(agentId) {
     '关键文件：',
     '下一步：',
     '',
-    '说明：由 Fusion 生成；粘贴到新对话后补全空白。旧会话保留，不会被自动删除。',
+    '说明：由 Orzic 生成；粘贴到新对话后补全空白。旧会话保留，不会被自动删除。',
   ].join('\n');
   try {
     await navigator.clipboard.writeText(text);
@@ -1112,7 +1112,7 @@ function applyCatalog(data) {
   catalog = data;
   const fusion = catalog.fusion || {};
   const pill = $('pill-fusion');
-  pill.textContent = `Fusion · ${fusion.version || '未检测到'}`;
+  pill.textContent = `Orzic · ${fusion.version || '未检测到'}`;
   pill.className = `pill ${fusion.version ? 'ok' : 'err'}`;
   $('conn-server').textContent = `服务名 · ${catalog.connectors?.serverName || 'fusion'}`;
   renderAgents();
@@ -1201,7 +1201,7 @@ function ocUpdateDirty() {
     hint.classList.remove('dirty', 'saved');
   }
   $('oc-save').disabled = !dirty || ocBusy;
-  $('oc-save').textContent = dirty ? '保存到 Fusion' : '已同步';
+  $('oc-save').textContent = dirty ? '保存到 Orzic' : '已同步';
 }
 
 function renderOcEnv() {
@@ -1639,7 +1639,7 @@ $('oc-reset').addEventListener('click', () => {
   oc.draft = JSON.parse(oc.baseline);
   renderOcRoles();
   ocUpdateDirty();
-  showToast('已还原为 Fusion 保存的 OpenCode 角色');
+  showToast('已还原为 Orzic 保存的 OpenCode 角色');
 });
 $('oc-plan').addEventListener('click', () =>
   runOcSession('plan', { task: $('oc-task').value.trim() })
@@ -1688,7 +1688,7 @@ function cxUpdateDirty() {
     hint.classList.remove('dirty', 'saved');
   }
   $('cx-save').disabled = !dirty || cxBusy;
-  $('cx-save').textContent = dirty ? '保存到 Fusion' : '已同步';
+  $('cx-save').textContent = dirty ? '保存到 Orzic' : '已同步';
 }
 
 function renderCxEnv() {
@@ -2092,7 +2092,7 @@ $('cx-reset').addEventListener('click', () => {
   cx.draft = JSON.parse(cx.baseline);
   renderCxRoles();
   cxUpdateDirty();
-  showToast('已还原为 Fusion 保存的 Codex 角色');
+  showToast('已还原为 Orzic 保存的 Codex 角色');
 });
 $('cx-plan').addEventListener('click', () =>
   runCxSession('plan', { task: $('cx-task').value.trim() })
@@ -2122,7 +2122,7 @@ function renderOverview() {
   const registered = targets.filter((target) => target.connected);
 
   $('overview-fusion').innerHTML = [
-    kvRow('Fusion 版本', fusion.version || '未检测到', fusion.version ? 'ok' : 'err'),
+    kvRow('Orzic 版本', fusion.version || '未检测到', fusion.version ? 'ok' : 'err'),
     kvRow('本程序', fusion.executable || ''),
     kvRow('MCP 服务名', connectors.serverName || 'fusion'),
     kvRow('Agent 目标', `${targets.length} 个`),

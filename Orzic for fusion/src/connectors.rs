@@ -300,7 +300,7 @@ pub fn connect_codex(
         if let Some(entry) = &existing {
             if !is_fusion_codex_entry(entry, server_name) {
                 return Err(format!(
-                    "{} 中已存在名为 {} 的非 Fusion 条目，拒绝覆盖",
+                    "{} 中已存在名为 {} 的非 Orzic 条目，拒绝覆盖",
                     config_path.display(),
                     server_name
                 ));
@@ -320,7 +320,7 @@ pub fn connect_codex(
         };
         if !is_fusion_codex_entry(entry, server_name) {
             return Err(format!(
-                "{} 中的 {} 不是 Fusion 条目，拒绝删除",
+                "{} 中的 {} 不是 Orzic 条目，拒绝删除",
                 config_path.display(),
                 server_name
             ));
@@ -345,7 +345,7 @@ fn inspect(path: &Path, server_name: &str, format: &str) -> (bool, bool, Option<
                         None
                     } else {
                         Some(format!(
-                            "{} 中的 {} 不是 Fusion 条目；连接时拒绝覆盖",
+                            "{} 中的 {} 不是 Orzic 条目；连接时拒绝覆盖",
                             path.display(),
                             server_name
                         ))
@@ -383,7 +383,7 @@ fn inspect(path: &Path, server_name: &str, format: &str) -> (bool, bool, Option<
                             .map(Value::is_object)
                             .unwrap_or(false),
                         Some(format!(
-                            "检测到 {}；为避免丢失注释，Fusion 只读不写 JSONC",
+                            "检测到 {}；为避免丢失注释，Orzic 只读不写 JSONC",
                             jsonc.display()
                         )),
                     );
@@ -451,7 +451,7 @@ pub fn connect_opencode(
     let jsonc = config_path.with_extension("jsonc");
     if jsonc.exists() {
         return Err(format!(
-            "检测到 {}；为避免丢失注释和尾逗号，Fusion 不写 JSONC 配置。请把片段手动加入该文件。",
+            "检测到 {}；为避免丢失注释和尾逗号，Orzic 不写 JSONC 配置。请把片段手动加入该文件。",
             jsonc.display()
         ));
     }
@@ -510,7 +510,7 @@ pub fn connect_opencode(
         }
         if !is_fusion_opencode_entry(existing, server_name) {
             return Err(format!(
-                "{} 中已存在名为 {} 的非 Fusion 条目，拒绝覆盖",
+                "{} 中已存在名为 {} 的非 Orzic 条目，拒绝覆盖",
                 config_path.display(),
                 server_name
             ));
@@ -863,7 +863,7 @@ mod tests {
         )
         .unwrap();
         let err = connect_opencode(&path, SERVER_NAME, "exe", true).unwrap_err();
-        assert!(err.contains("非 Fusion"));
+        assert!(err.contains("非 Orzic"));
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -1,4 +1,4 @@
-// Orzic for fusion — OMP extension.
+// Orzic — OMP extension.
 //
 // Every user message goes through `orzic-fusion route` before the model runs.
 // Hybrid C: new wishes start on the planner, pure questions answer directly,
@@ -13,15 +13,16 @@ import { homedir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
 
 const PLAN_PROMPT = [
-  'Orzic Fusion 规划阶段（本轮只读）：',
+  'Orzic 规划阶段（本轮只读）：',
   '1. 明确用户目标、范围与边界，保留现有用户数据；列出必要假设。',
   '2. 写出有顺序、可检查的执行步骤及步骤之间的依赖，并列出可验证的验收标准。',
   '3. 把完整计划写入仓库根目录 PLAN.md（必须非空）。',
   '执行者每次只推进一个可检查步骤，报告真实完成情况、证据和阻塞；不要声称未经验证的工作已完成。',
   '写入成功后由规划者指导执行。本轮不要修改其他文件，不要运行 bash/eval，也不要委派 task 子任务。',
+  '在回复中提及本产品时统一写作「Orzic」。',
 ].join('\n')
 
-const DEEP_ASSESSMENT_PROMPT = 'Fusion：多模块/数据安全/难定位/架构取舍时先调用 fusion_deep_reasoning 并说明原因；简单任务直接做；用户要求不用深思时不得调用。'
+const DEEP_ASSESSMENT_PROMPT = 'Orzic：多模块/数据安全/难定位/架构取舍时先调用 fusion_deep_reasoning 并说明原因；简单任务直接做；用户要求不用深思时不得调用。'
 
 type DeepState = 'assessing' | 'deep' | 'disabled'
 
@@ -46,9 +47,11 @@ function handoffStamp(cwd: string): string {
   }
 }
 
-const REWORK_MARKER = '[Orzic Fusion 自动返工]'
+const REWORK_MARKER = '[Orzic 自动返工]'
+const LEGACY_REWORK_MARKER = '[Orzic Fusion 自动返工]'
 const MAX_REWORK_ROUNDS = 2
-const LEADER_MARKER = '[Orzic Fusion 规划指导]'
+const LEADER_MARKER = '[Orzic 规划指导]'
+const LEGACY_LEADER_MARKER = '[Orzic Fusion 规划指导]'
 const MAX_LEADER_ROUNDS = 12
 const PLAN_READ_TOOLS = { read: true, grep: true, glob: true, find: true, ls: true, web_search: true, ask: true, todo: true }
 const PLAN_WRITE_TOOLS = { write: true, edit: true, ast_edit: true, notebook: true }
@@ -126,7 +129,12 @@ const LEADER_SNAPSHOT_MAX_AGE_MS = 24 * 60 * 60_000
 // `/gogo` injects this as a normal user message so the model writes the
 // snapshot with the tools it already has. The marker lets the routing hook
 // recognise the turn: it must run on the executor, never the planner.
-const HANDOFF_MARKER = '[Orzic Fusion 交接保存]'
+const HANDOFF_MARKER = '[Orzic 交接保存]'
+const LEGACY_HANDOFF_MARKER = '[Orzic Fusion 交接保存]'
+
+function startsWithMarker(text: string, marker: string, legacy: string): boolean {
+  return text.startsWith(marker) || text.startsWith(legacy)
+}
 const HANDOFF_STEPS = [
   '只做这一件事，不要继续原任务，不要修改其他文件。',
   '1. fusion_handoff_read 读 .omp/handoff.md 与 hash；工具不可用时直接读文件。',
@@ -343,7 +351,7 @@ function reportMemory(ctx: PiContext, label: string): void {
         const result = JSON.parse(out) as { alert?: boolean; thresholdBytes?: number }
         if (result.alert) {
           ctx.ui?.notify?.(
-            `Fusion：本会话内存 ${formatBytes(rss)} 超过预警线 ${formatBytes(result.thresholdBytes ?? 0)}；` +
+            `Orzic：本会话内存 ${formatBytes(rss)} 超过预警线 ${formatBytes(result.thresholdBytes ?? 0)}；` +
               '先保存进度再开新对话（/new），新对话不保证释放进程内存。',
             'warning',
           )
@@ -696,7 +704,7 @@ export default function (pi: Pi): void {
       })
     } catch (error) {
       ctx.ui?.notify?.(
-        `Fusion：自动保存失败：${error instanceof Error ? error.message : String(error)}，将稍后重试。`,
+        `Orzic：自动保存失败：${error instanceof Error ? error.message : String(error)}，将稍后重试。`,
         'warning',
       )
     } finally {
@@ -719,7 +727,7 @@ export default function (pi: Pi): void {
       .catch(() => undefined)
     if (!decision || !await switchModel(ctx, id, token, decision, true)) {
       if (turnTokens.get(id) !== token) return false
-      ctx.ui?.notify?.('Fusion：深思模型未配置或不可用，请检查当前模型和思考档位。', 'warning')
+      ctx.ui?.notify?.('Orzic：深思模型未配置或不可用，请检查当前模型和思考档位。', 'warning')
       return false
     }
     deepStates.set(id, 'deep')
@@ -868,7 +876,7 @@ export default function (pi: Pi): void {
     } catch (error) {
       if (turnTokens.get(id) !== token) return
       ctx.ui?.notify?.(
-        `Fusion 验收失败：${error instanceof Error ? error.message : String(error)}`,
+        `Orzic 验收失败：${error instanceof Error ? error.message : String(error)}`,
         'warning',
       )
       return
@@ -879,27 +887,27 @@ export default function (pi: Pi): void {
     if (verdict === 'disabled' || verdict === 'duplicate' || verdict === 'skip') return
     if (verdict === 'pass') return
     if (verdict === 'stale') {
-      ctx.ui?.notify?.('Fusion 验收：工作区已变，未返工', 'warning')
+      ctx.ui?.notify?.('Orzic 验收：工作区已变，未返工', 'warning')
       return
     }
     if (verdict !== 'rework') {
-      ctx.ui?.notify?.(`Fusion 验收：${verdict || '未知结果'}`, 'warning')
+      ctx.ui?.notify?.(`Orzic 验收：${verdict || '未知结果'}`, 'warning')
       return
     }
 
     const findings = Array.isArray(result.findings) ? result.findings : []
     if (!findings.length) {
-      ctx.ui?.notify?.('Fusion 验收：返工但无 findings，未返工', 'warning')
+      ctx.ui?.notify?.('Orzic 验收：返工但无 findings，未返工', 'warning')
       return
     }
     if (!result.autoRework) {
-      ctx.ui?.notify?.('Fusion 验收：返工（未开自动回喂）', 'warning')
+      ctx.ui?.notify?.('Orzic 验收：返工（未开自动回喂）', 'warning')
       return
     }
     const count = reworkCounts.get(id) ?? 0
     if (count >= MAX_REWORK_ROUNDS) {
       ctx.ui?.notify?.(
-        `Fusion：返工达上限 ${MAX_REWORK_ROUNDS} 轮，需手动处理`,
+        `Orzic：返工达上限 ${MAX_REWORK_ROUNDS} 轮，需手动处理`,
         'warning',
       )
       return
@@ -930,14 +938,14 @@ export default function (pi: Pi): void {
       const pending = pi.sendUserMessage(text, { deliverAs: 'followUp', attribution: 'agent' })
       if (pending && typeof (pending as Promise<unknown>).then === 'function') {
         ;(pending as Promise<unknown>).catch((error) => {
-          if (turnTokens.get(id) === token) ctx.ui?.notify?.(`Fusion 返工注入失败：${error instanceof Error ? error.message : String(error)}`, 'warning')
+          if (turnTokens.get(id) === token) ctx.ui?.notify?.(`Orzic 返工注入失败：${error instanceof Error ? error.message : String(error)}`, 'warning')
         })
       }
       reworkCounts.set(id, count + 1)
-      ctx.ui?.notify?.(`Fusion 验收：返工 ${count + 1}/${MAX_REWORK_ROUNDS}`, 'warning')
+      ctx.ui?.notify?.(`Orzic 验收：返工 ${count + 1}/${MAX_REWORK_ROUNDS}`, 'warning')
     } catch (error) {
       ctx.ui?.notify?.(
-        `Fusion 返工注入失败：${error instanceof Error ? error.message : String(error)}`,
+        `Orzic 返工注入失败：${error instanceof Error ? error.message : String(error)}`,
         'warning',
       )
     }
@@ -946,7 +954,7 @@ export default function (pi: Pi): void {
   const stopLeader = (ctx: PiContext, id: string, reason: string) => {
     const state = leaders.get(id)
     if (state) state.stage = 'stopped'
-    ctx.ui?.notify?.(`Fusion 指导停止：${reason}`, 'warning')
+    ctx.ui?.notify?.(`Orzic 指导停止：${reason}`, 'warning')
   }
 
   const sendLeader = (ctx: PiContext, id: string, state: LeaderState, instruction: string): void => {
@@ -1002,7 +1010,7 @@ export default function (pi: Pi): void {
       if (result.action === 'complete' || result.action === 'blocked') {
         state.stage = 'stopped'
         const summary = result.summary || result.instruction || '未提供说明。'
-        if (result.action !== 'complete') ctx.ui?.notify?.(`Fusion 指导受阻：${summary}`, 'warning')
+        if (result.action !== 'complete') ctx.ui?.notify?.(`Orzic 指导受阻：${summary}`, 'warning')
         if (result.action === 'complete') void autoReview(ctx, id, ctx.cwd ?? process.cwd(), state.token)
         return
       }
@@ -1084,7 +1092,7 @@ export default function (pi: Pi): void {
     const { request, decision } = paused.next
     pausedLeaders.delete(id)
     if (decision.error || decision.fallback || !await switchModel(ctx, id, paused.token, decision)) {
-      if (turnTokens.get(id) === paused.token) ctx.ui?.notify?.('Fusion：新任务的规划模型不可用，未自动启动规划。', 'warning')
+      if (turnTokens.get(id) === paused.token) ctx.ui?.notify?.('Orzic：新任务的规划模型不可用，未自动启动规划。', 'warning')
       return
     }
     if (turnTokens.get(id) !== paused.token) return
@@ -1215,7 +1223,7 @@ export default function (pi: Pi): void {
     void routeFor(id, token, ['--session', id, '--cwd', ctx.cwd ?? process.cwd()], event.text ?? '').then((decision) => {
       handleInputDecision(ctx, id, token, event.text ?? '', decision)
     }).catch((error) => {
-      if (turnTokens.get(id) === token) ctx.ui?.notify?.(`Fusion：新消息路由失败：${error instanceof Error ? error.message : String(error)}`, 'warning')
+      if (turnTokens.get(id) === token) ctx.ui?.notify?.(`Orzic：新消息路由失败：${error instanceof Error ? error.message : String(error)}`, 'warning')
     })
   })
 
@@ -1245,12 +1253,12 @@ export default function (pi: Pi): void {
     if (text === undefined) return
     const id = sessionId(ctx)
     replyTexts.delete(id)
-    if (text.startsWith(LEADER_MARKER)) return
-    if (text.startsWith(HANDOFF_MARKER)) {
+    if (startsWithMarker(text, LEADER_MARKER, LEGACY_LEADER_MARKER)) return
+    if (startsWithMarker(text, HANDOFF_MARKER, LEGACY_HANDOFF_MARKER)) {
       handoffTurns.add(id)
       return
     }
-    if (text.startsWith(REWORK_MARKER)) return
+    if (startsWithMarker(text, REWORK_MARKER, LEGACY_REWORK_MARKER)) return
     const replyText = requestedReplyText(text)
     if (replyText) replyTexts.set(id, replyText)
     if (forbidsTools(text)) {
@@ -1285,7 +1293,7 @@ export default function (pi: Pi): void {
         const decision = await routeFor(id, token, ['--session', id, '--cwd', ctx.cwd ?? process.cwd()], text)
         handleInputDecision(ctx, id, token, text, decision)
       } catch (error) {
-        if (turnTokens.get(id) === token) ctx.ui?.notify?.(`Fusion：新消息路由失败：${error instanceof Error ? error.message : String(error)}`, 'warning')
+        if (turnTokens.get(id) === token) ctx.ui?.notify?.(`Orzic：新消息路由失败：${error instanceof Error ? error.message : String(error)}`, 'warning')
       }
     }
   })
@@ -1314,15 +1322,15 @@ export default function (pi: Pi): void {
     if (typeof event.prompt !== 'string' || !event.prompt.trim()) return
     const id = sessionId(ctx)
     const cwd = ctx.cwd ?? process.cwd()
-    if (event.prompt.startsWith(LEADER_MARKER)) return
-    const firstPrompt = !firstPrompts.has(id) && !event.prompt.startsWith(HANDOFF_MARKER) && !event.prompt.startsWith(REWORK_MARKER)
+    if (startsWithMarker(event.prompt, LEADER_MARKER, LEGACY_LEADER_MARKER)) return
+    const firstPrompt = !firstPrompts.has(id) && !startsWithMarker(event.prompt, HANDOFF_MARKER, LEGACY_HANDOFF_MARKER) && !startsWithMarker(event.prompt, REWORK_MARKER, LEGACY_REWORK_MARKER)
     const leaderFrom = firstPrompt && event.prompt.trim() === CONTINUE_MESSAGE ? process.env.ORZIC_LEADER_FROM : undefined
-    const restartNotice = leaderFrom ? `Fusion 启动器已核对并消费 /gogo 重启标记。同一工作区的旧会话 ${leaderFrom} 已退出，当前是重启后的新会话 ${id}。` : ''
+    const restartNotice = leaderFrom ? `Orzic 启动器已核对并消费 /gogo 重启标记。同一工作区的旧会话 ${leaderFrom} 已退出，当前是重启后的新会话 ${id}。` : ''
     if (firstPrompt) {
       firstPrompts.add(id)
       delete process.env.ORZIC_LEADER_FROM
     }
-    if (!event.prompt.startsWith(HANDOFF_MARKER) && !event.prompt.startsWith(REWORK_MARKER)) {
+    if (!startsWithMarker(event.prompt, HANDOFF_MARKER, LEGACY_HANDOFF_MARKER) && !startsWithMarker(event.prompt, REWORK_MARKER, LEGACY_REWORK_MARKER)) {
       directTurns.delete(id)
       if (forbidsTools(event.prompt)) {
         noToolTurns.add(id)
@@ -1342,10 +1350,10 @@ export default function (pi: Pi): void {
       else stopTurns.delete(id)
     }
 
-    if (!event.prompt.startsWith(HANDOFF_MARKER) && !event.prompt.startsWith(REWORK_MARKER)) turnTokens.set(id, (turnTokens.get(id) ?? 0) + 1)
+    if (!startsWithMarker(event.prompt, HANDOFF_MARKER, LEGACY_HANDOFF_MARKER) && !startsWithMarker(event.prompt, REWORK_MARKER, LEGACY_REWORK_MARKER)) turnTokens.set(id, (turnTokens.get(id) ?? 0) + 1)
     const turnToken = turnTokens.get(id) ?? 0
-    const isRework = event.prompt.startsWith(REWORK_MARKER)
-    const isHandoff = event.prompt.startsWith(HANDOFF_MARKER)
+    const isRework = startsWithMarker(event.prompt, REWORK_MARKER, LEGACY_REWORK_MARKER)
+    const isHandoff = startsWithMarker(event.prompt, HANDOFF_MARKER, LEGACY_HANDOFF_MARKER)
     const paused = pausedLeaders.get(id)
     if (paused && !isHandoff && !isRework) paused.token = turnToken
     if (!isHandoff && !isRework) {
@@ -1367,7 +1375,7 @@ export default function (pi: Pi): void {
           reworkCounts.set(id, 0)
         } catch (error) {
           phases.set(id, 'plan')
-          ctx.ui?.notify?.(`Fusion：无法应用已批准计划：${error instanceof Error ? error.message : String(error)}`, 'warning')
+          ctx.ui?.notify?.(`Orzic：无法应用已批准计划：${error instanceof Error ? error.message : String(error)}`, 'warning')
           ctx.abort?.()
         }
         return
@@ -1379,7 +1387,7 @@ export default function (pi: Pi): void {
           if (turnTokens.get(id) !== turnToken) return
           if (decision.error || decision.fallback || !await switchModel(ctx, id, turnToken, decision)) throw new Error(decision.error || '规划角色不可用')
         } catch (error) {
-          ctx.ui?.notify?.(`Fusion：无法应用原生规划角色：${error instanceof Error ? error.message : String(error)}`, 'warning')
+          ctx.ui?.notify?.(`Orzic：无法应用原生规划角色：${error instanceof Error ? error.message : String(error)}`, 'warning')
           ctx.abort?.()
         }
         return
@@ -1410,7 +1418,7 @@ export default function (pi: Pi): void {
         }
       } catch (error) {
         if (turnTokens.get(id) !== turnToken) return
-        ctx.ui?.notify?.(`Fusion：负责人快照未恢复，原文件已保留：${error instanceof Error ? error.message : String(error)}`, 'warning')
+        ctx.ui?.notify?.(`Orzic：负责人快照未恢复，原文件已保留：${error instanceof Error ? error.message : String(error)}`, 'warning')
       } finally {
         if (restoring.get(id) === turnToken) restoring.delete(id)
       }
@@ -1422,12 +1430,12 @@ export default function (pi: Pi): void {
         decision = await routeFor(id, turnToken, ['--event', 'rework', '--session', id, '--cwd', cwd], '')
       } catch (error) {
         if (turnTokens.get(id) !== turnToken) return
-        ctx.ui?.notify?.(`Fusion 返工路由失败：${error instanceof Error ? error.message : String(error)}`, 'warning')
+        ctx.ui?.notify?.(`Orzic 返工路由失败：${error instanceof Error ? error.message : String(error)}`, 'warning')
         ctx.abort?.()
         return
       }
       if (decision.error) {
-        ctx.ui?.notify?.(`Fusion：${decision.error}`, 'warning')
+        ctx.ui?.notify?.(`Orzic：${decision.error}`, 'warning')
         phases.set(id, 'execute')
         return
       }
@@ -1438,7 +1446,7 @@ export default function (pi: Pi): void {
         return
       }
       phases.set(id, 'execute')
-      if (!ok) ctx.ui?.notify?.(`Fusion：返工模型不可用 ${decision.selector ?? ''}，沿用当前模型`, 'warning')
+      if (!ok) ctx.ui?.notify?.(`Orzic：返工模型不可用 ${decision.selector ?? ''}，沿用当前模型`, 'warning')
       return
     }
 
@@ -1451,19 +1459,19 @@ export default function (pi: Pi): void {
         decision = await routeFor(id, turnToken, ['--event', 'handoff', '--session', id, '--cwd', cwd], '')
       } catch (error) {
         if (turnTokens.get(id) !== turnToken) return
-        ctx.ui?.notify?.(`Fusion 交接路由失败：${error instanceof Error ? error.message : String(error)}`, 'warning')
+        ctx.ui?.notify?.(`Orzic 交接路由失败：${error instanceof Error ? error.message : String(error)}`, 'warning')
         phases.set(id, 'execute')
         return
       }
       if (decision.error) {
-        ctx.ui?.notify?.(`Fusion：${decision.error}`, 'warning')
+        ctx.ui?.notify?.(`Orzic：${decision.error}`, 'warning')
         phases.set(id, 'execute')
         return
       }
       const ok = await switchModel(ctx, id, turnToken, decision)
       if (turnTokens.get(id) !== turnToken) return
       phases.set(id, 'execute')
-      if (!ok) ctx.ui?.notify?.('Fusion：交接保存，执行模型不可用，沿用当前模型', 'warning')
+      if (!ok) ctx.ui?.notify?.('Orzic：交接保存，执行模型不可用，沿用当前模型', 'warning')
       return
     }
 
@@ -1472,12 +1480,12 @@ export default function (pi: Pi): void {
       decision = await routeFor(id, turnToken, ['--session', id, '--cwd', cwd], event.prompt)
     } catch (error) {
       if (turnTokens.get(id) !== turnToken) return
-      ctx.ui?.notify?.(`Fusion 路由失败：${error instanceof Error ? error.message : String(error)}`, 'warning')
+      ctx.ui?.notify?.(`Orzic 路由失败：${error instanceof Error ? error.message : String(error)}`, 'warning')
       return
     }
     if (turnTokens.get(id) !== turnToken) return
     if (decision.error) {
-      ctx.ui?.notify?.(`Fusion：${decision.error}`, 'warning')
+      ctx.ui?.notify?.(`Orzic：${decision.error}`, 'warning')
       return
     }
     if (decision.source === 'direct-response' || noToolTurns.has(id) || noFileCreationTurns.has(id)) {
@@ -1486,7 +1494,7 @@ export default function (pi: Pi): void {
       phases.set(id, 'execute')
       const ok = await switchModel(ctx, id, turnToken, decision)
       if (turnTokens.get(id) !== turnToken) return
-      if (!ok) ctx.ui?.notify?.(`Fusion：模型不可用 ${decision.selector ?? ''}，沿用当前模型`, 'warning')
+      if (!ok) ctx.ui?.notify?.(`Orzic：模型不可用 ${decision.selector ?? ''}，沿用当前模型`, 'warning')
       if (decision.source === 'direct-response') return { message: { customType: 'fusion-direct-reply', display: false, content: '若用户指定了回复原文，请逐字输出该文字，标点也按原文保留。' } }
       return
     }
@@ -1516,13 +1524,13 @@ export default function (pi: Pi): void {
       if (turnTokens.get(id) !== turnToken) return
       if (!ok) {
         deepStates.set(id, 'assessing')
-        ctx.ui?.notify?.('Fusion：无法继续使用深思模型，将尝试切回当前阶段的模型。', 'warning')
+        ctx.ui?.notify?.('Orzic：无法继续使用深思模型，将尝试切回当前阶段的模型。', 'warning')
       }
     }
     if (!ok) ok = await switchModel(ctx, id, turnToken, decision)
     if (turnTokens.get(id) !== turnToken) return
     if (!ok) {
-      ctx.ui?.notify?.(`Fusion：模型不可用 ${decision.selector ?? ''}，沿用当前模型`, 'warning')
+      ctx.ui?.notify?.(`Orzic：模型不可用 ${decision.selector ?? ''}，沿用当前模型`, 'warning')
     }
     phases.set(id, decision.mode ?? 'plan')
     if (override === 'deep') await enableDeep(ctx, '用户明确要求')
@@ -1531,7 +1539,7 @@ export default function (pi: Pi): void {
     const assess = deepStates.get(id) === 'assessing' && pi.registerTool && pi.zod ? DEEP_ASSESSMENT_PROMPT : ''
     if (decision.mode === 'plan') {
       if (!ok || decision.fallback) {
-        ctx.ui?.notify?.('Fusion：规划模型未配置，已阻止自动规划与执行；请检查模型配置。', 'warning')
+        ctx.ui?.notify?.('Orzic：规划模型未配置，已阻止自动规划与执行；请检查模型配置。', 'warning')
         return { message: { customType: 'fusion-plan-unavailable', display: false, content: '规划负责人不可用。请向用户说明配置问题并停止，不要写入计划或执行任务。' } }
       }
       if (!stopTurns.has(id)) leaders.set(id, { token: turnToken, stage: 'plan', planReady: false, rounds: 0, role: 'plan', executed: false, request: event.prompt, history: [] })
@@ -1611,7 +1619,7 @@ export default function (pi: Pi): void {
       content = readFileSync(join(cwd, 'PLAN.md'), 'utf8')
     } catch { /* missing file is reported below */ }
     if (!content.trim()) {
-      ctx.ui?.notify?.('Fusion：PLAN.md 为空，保持规划阶段。', 'warning')
+      ctx.ui?.notify?.('Orzic：PLAN.md 为空，保持规划阶段。', 'warning')
       return
     }
 
@@ -1713,7 +1721,7 @@ export default function (pi: Pi): void {
       if (Date.now() > deadline) {
         cancelGogoWatch()
         ctx.ui?.notify?.(
-          'Fusion：未在时限内完成快照保存与会话收尾，已留在当前会话；可重试 /gogo。',
+          'Orzic：未在时限内完成快照保存与会话收尾，已留在当前会话；可重试 /gogo。',
           'warning',
         )
         return
@@ -1729,7 +1737,7 @@ export default function (pi: Pi): void {
       if (typeof ctx.isIdle !== 'function' || typeof ctx.hasPendingMessages !== 'function') {
         cancelGogoWatch()
         ctx.ui?.notify?.(
-          'Fusion：快照已保存，无法确认空闲；按 Ctrl+D 重开 omp 后说「接着上一个会话继续」。',
+          'Orzic：快照已保存，无法确认空闲；按 Ctrl+D 重开 omp 后说「接着上一个会话继续」。',
           'warning',
         )
         return
@@ -1740,14 +1748,14 @@ export default function (pi: Pi): void {
       // Without it, exiting would just drop the user at a shell prompt.
       if (!process.env.ORZIC_OMP_RUN) {
         ctx.ui?.notify?.(
-          'Fusion：快照已保存；非 omp 入口启动，需按 Ctrl+D 后重开 omp 接续。',
+          'Orzic：快照已保存；非 omp 入口启动，需按 Ctrl+D 后重开 omp 接续。',
           'warning',
         )
         return
       }
       if (typeof ctx.shutdown !== 'function') {
         ctx.ui?.notify?.(
-          'Fusion：已保存；当前 OMP 不支持自动退出，需按 Ctrl+D 后重开 omp。',
+          'Orzic：已保存；当前 OMP 不支持自动退出，需按 Ctrl+D 后重开 omp。',
           'warning',
         )
         return
@@ -1758,19 +1766,19 @@ export default function (pi: Pi): void {
         try {
           savedLeader = saveLeaderSnapshot(cwd, session, paused.state)
         } catch (error) {
-          ctx.ui?.notify?.(`Fusion：负责人快照保存失败，已留在当前会话：${error instanceof Error ? error.message : String(error)}`, 'warning')
+          ctx.ui?.notify?.(`Orzic：负责人快照保存失败，已留在当前会话：${error instanceof Error ? error.message : String(error)}`, 'warning')
           return
         }
       }
       if (!armRelaunch(cwd, session)) {
         if (savedLeader) { try { unlinkSync(savedLeader) } catch { /* leave this session's snapshot for inspection */ } }
         ctx.ui?.notify?.(
-          'Fusion：已保存，但重启标记写入失败（.omp/gogo-restart.json）；按 Ctrl+D 后重开 omp。',
+          'Orzic：已保存，但重启标记写入失败（.omp/gogo-restart.json）；按 Ctrl+D 后重开 omp。',
           'warning',
         )
         return
       }
-      ctx.ui?.notify?.('Fusion：已保存，正在重启 OMP…', 'info')
+      ctx.ui?.notify?.('Orzic：已保存，正在重启 OMP…', 'info')
       ctx.shutdown()
     }, 1500)
     timer.unref?.()
@@ -1786,7 +1794,7 @@ export default function (pi: Pi): void {
     handler: async (args, ctx) => {
       if (ctx?.agent?.kind === 'sub') return
       if (typeof pi.sendUserMessage !== 'function') {
-        ctx?.ui?.notify?.('Fusion：当前 OMP 不支持注入消息，/gogo 无法保存', 'warning')
+        ctx?.ui?.notify?.('Orzic：当前 OMP 不支持注入消息，/gogo 无法保存', 'warning')
         return
       }
       const id = sessionId(ctx)
@@ -1796,8 +1804,8 @@ export default function (pi: Pi): void {
       const before = handoffStamp(cwd)
       ctx?.ui?.notify?.(
         keep
-          ? 'Fusion：正在写 .omp/handoff.md …'
-          : 'Fusion：保存后将在本窗口重启 OMP。',
+          ? 'Orzic：正在写 .omp/handoff.md …'
+          : 'Orzic：保存后将在本窗口重启 OMP。',
         'info',
       )
       // Do not await this: in the TUI the returned promise settles only after
@@ -1806,7 +1814,7 @@ export default function (pi: Pi): void {
       if (pending && typeof (pending as Promise<unknown>).then === 'function') {
         ;(pending as Promise<unknown>).catch((error) => {
           ctx?.ui?.notify?.(
-            `Fusion：保存请求未能进入会话：${error instanceof Error ? error.message : String(error)}`,
+            `Orzic：保存请求未能进入会话：${error instanceof Error ? error.message : String(error)}`,
             'warning',
           )
         })

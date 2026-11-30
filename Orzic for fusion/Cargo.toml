@@ -2,7 +2,7 @@
 name = "orzic-fusion"
 version = "0.1.0"
 edition = "2021"
-description = "Orzic for fusion: one console and one MCP server for per-role model/thinking routing, starting with OMP."
+description = "Orzic: one console and one MCP server for per-role model/thinking routing, starting with OMP."
 license = "MIT"
 
 [dependencies]
@@ -19,6 +19,7 @@ windows = { version = "0.61.3", features = [
   "Win32_Foundation",
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
+  "Win32_Security_Cryptography",
   "Win32_System_Com",
   "Win32_System_LibraryLoader",
   "Win32_System_Threading",

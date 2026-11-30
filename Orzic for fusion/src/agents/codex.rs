@@ -513,7 +513,7 @@ fn review_output_schema() -> Value {
 
 fn plan_prompt(task: &str) -> String {
     format!(
-        "你是 Orzic Fusion 的规划阶段。只读调研，不修改项目文件，不执行计划。\n\
+        "你是 Orzic 的规划阶段。只读调研，不修改项目文件，不执行计划。\n\
 用户任务：\n{task}\n\n\
 请输出：目标、可验证的验收标准、实施步骤、涉及文件、风险与假设。\
 不要声称已经修改文件。"
@@ -636,7 +636,7 @@ impl CodexRpc {
         let _ = self.send_value(&json!({
             "jsonrpc": "2.0",
             "id": id,
-            "error": { "code": -32601, "message": "Orzic Fusion 不授予审批或交互请求" }
+            "error": { "code": -32601, "message": "Orzic 不授予审批或交互请求" }
         }));
         true
     }
@@ -677,7 +677,7 @@ impl CodexRpc {
             json!({
                 "clientInfo": {
                     "name": "orzic-fusion",
-                    "title": "Orzic Fusion",
+                    "title": "Orzic",
                     "version": env!("CARGO_PKG_VERSION"),
                 },
                 "capabilities": {
@@ -1642,7 +1642,7 @@ pub fn session_action(body: &Map<String, Value>) -> Result<Value, String> {
                 .sessions
                 .get(&key)
                 .cloned()
-                .ok_or("当前工作区没有 Fusion 创建的 Codex 规划会话")?;
+                .ok_or("当前工作区没有 Orzic 创建的 Codex 规划会话")?;
             if provided_session.is_empty() || provided_session != session.id {
                 return Err("会话 ID 与当前工作区不匹配；请重新规划".into());
             }
@@ -1682,7 +1682,7 @@ pub fn session_action(body: &Map<String, Value>) -> Result<Value, String> {
                 .sessions
                 .get(&key)
                 .cloned()
-                .ok_or("当前工作区没有 Fusion 创建的 Codex 会话")?;
+                .ok_or("当前工作区没有 Orzic 创建的 Codex 会话")?;
             if session.phase != "executed" {
                 return Err("当前会话尚未完成执行，不能验收".into());
             }
